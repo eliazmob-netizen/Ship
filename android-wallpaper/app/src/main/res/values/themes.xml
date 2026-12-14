@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AetherisWallpaper" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#09111e</item>
+        <item name="android:statusBarColor">#09111e</item>
+        <item name="android:navigationBarColor">#09111e</item>
+    </style>
+</resources>

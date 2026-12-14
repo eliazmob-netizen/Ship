@@ -1,0 +1,6 @@
+{
+  "name": "Aetheris",
+  "description": "Real-time photorealistic flight over procedural volumetric cumulus clouds with physically-based atmospheric scattering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized sailing frigate silhouette over cumulus crest -->
+    <path
+        android:fillColor="#FFF4DC"
+        android:pathData="M54,24 L54,62 L40,56 Q48,40 54,24 Z" />
+    <path
+        android:fillColor="#FCE6BF"
+        android:pathData="M56,28 L72,58 L56,60 Z" />
+    <path
+        android:fillColor="#3A2418"
+        android:pathData="M34,63 L74,63 L68,72 L40,72 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.9"
+        android:pathData="M24,74 Q36,66 48,72 Q58,64 70,71 Q80,67 86,76 Q76,84 54,84 Q32,84 24,74 Z" />
+</vector>
