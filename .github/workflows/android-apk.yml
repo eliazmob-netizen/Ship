@@ -8,6 +8,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: Build Debug & Release APKs
@@ -26,10 +29,10 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Setup Gradle 8.7 & Cache
+      - name: Setup Gradle 8.9 & Cache
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Build Debug APK
         working-directory: android-wallpaper
@@ -40,13 +43,16 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Sign Release APK (if keystore secret provided)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+            echo "Keystore secrets not configured; keeping debug-signed Release APK."
+            exit 0
+          fi
           echo "$KEYSTORE_B64" | base64 -d > release.keystore
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           APK_IN="android-wallpaper/app/build/outputs/apk/release/app-release.apk"
