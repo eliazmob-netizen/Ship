@@ -41,7 +41,7 @@ const float EARTH_RADIUS = 6371000.0;
 const float ATMO_RADIUS  = 6431000.0;
 const float PI = 3.14159265359;
 const float CLOUD_BASE_ALT = 1050.0;
-const float CLOUD_TOP_MAX  = 3750.0;
+const float CLOUD_TOP_MAX  = 4050.0;
 const float HIGH_CIRRUS_ALT = 8600.0;
 
 const vec3 BETA_RAYLEIGH = vec3(5.802e-6, 13.558e-6, 33.100e-6);
@@ -94,24 +94,37 @@ mediump vec3 computeStarfieldLite(vec3 rd, vec3 moonDir, mediump float nightW, f
     mediump float cosMoon = dot(rd, moonDir);
     mediump float moonMask = smoothstep(0.9975, 0.9967, cosMoon);
 
-    vec3 p = rd * 48.0;
-    vec3 cell = floor(p);
-    vec3 rnd = hash33(cell);
+    vec3 p1 = rd * 44.0;
+    vec3 cell1 = floor(p1);
+    vec3 rnd1 = hash33(cell1);
     vec3 accum = vec3(0.0);
-    if (rnd.x > 0.87) {
-        vec3 starPt = cell + 0.25 + 0.50 * rnd;
-        mediump float d = length(p - starPt);
-        mediump float core = exp(-(d * d) * 320.0);
-        mediump float aura = exp(-(d * d) * 38.0) * 0.30;
-        mediump float twinkle = 0.86 + 0.14 * sin(time * (1.3 + rnd.y * 2.0) + rnd.z * 62.0);
-        mediump vec3 tint = mix(vec3(0.72, 0.88, 1.0), vec3(1.0, 0.82, 0.55), step(0.68, rnd.y));
-        accum = tint * (core * 2.4 + aura) * twinkle;
+    if (rnd1.x > 0.80) {
+        vec3 starPt = cell1 + 0.24 + 0.52 * rnd1;
+        mediump float d = length(p1 - starPt);
+        mediump float mag = clamp((rnd1.x - 0.80) / 0.20, 0.0, 1.0);
+        mediump float core = exp(-(d * d) * 280.0);
+        mediump float aura = exp(-(d * d) * 34.0) * (0.28 + 0.35 * mag);
+        mediump float twinkle = 0.84 + 0.16 * sin(time * (1.4 + rnd1.y * 2.2) + rnd1.z * 62.0);
+        mediump vec3 tint = mix(vec3(0.68, 0.86, 1.0), vec3(1.0, 0.82, 0.54), step(0.62, rnd1.y));
+        accum += tint * (core * (1.8 + 1.8 * mag) + aura) * twinkle;
+    }
+
+    vec3 p2 = rd * 96.0 + vec3(11.3, 5.7, 19.1);
+    vec3 cell2 = floor(p2);
+    vec3 rnd2 = hash33(cell2);
+    if (rnd2.x > 0.84) {
+        vec3 starPt2 = cell2 + 0.26 + 0.48 * rnd2;
+        mediump float d2 = length(p2 - starPt2);
+        mediump float core2 = exp(-(d2 * d2) * 320.0);
+        mediump float twinkle2 = 0.86 + 0.14 * sin(time * (1.9 + rnd2.y * 2.1) + rnd2.z * 48.0);
+        accum += vec3(0.84, 0.92, 1.0) * core2 * 1.35 * twinkle2;
     }
 
     vec3 galNormal = normalize(vec3(0.473, -0.535, -0.700));
     mediump float galLat = dot(rd, galNormal);
     mediump float band = exp(-galLat * galLat * 6.5);
-    mediump vec3 milky = vec3(0.020, 0.068, 0.22) * band * 0.48;
+    mediump float sagBoost = exp(-pow(acos(clamp(dot(rd, normalize(vec3(-0.74, 0.34, -0.58))), -1.0, 1.0)), 2.0) * 3.8);
+    mediump vec3 milky = mix(vec3(0.018, 0.064, 0.22), vec3(0.06, 0.18, 0.44), sagBoost) * band * (0.48 + 0.45 * sagBoost);
 
     return (accum + milky) * horizFade * moonMask * nightW;
 }
@@ -395,8 +408,8 @@ float sampleCloudDensity(
     if (dens <= 0.001) return 0.0;
 
     float islandFeather = smoothstep(0.0, 0.24, weatherCov);
-    // Keep a crystal-clear foreground corridor around camera & ship so foreground fog never occludes the ship
-    float nearFade = smoothstep(260.0, 480.0, distToCam);
+    // Keep a crystal-clear foreground corridor around camera & ship so foreground clouds never swallow the ship
+    float nearFade = smoothstep(420.0, 760.0, distToCam);
     float farFade = 1.0 - smoothstep(62000.0, 84000.0, distToCam);
     return dens * islandFeather * nearFade * farFade * uDensity * 0.056;
 }

@@ -3,12 +3,15 @@ package com.aetheris.wallpaper.engine
 import android.content.Context
 import android.opengl.GLES30
 import com.aetheris.wallpaper.data.AppMode
+import com.aetheris.wallpaper.data.FlightDirection
 import com.aetheris.wallpaper.data.ShipPreset
+import com.aetheris.wallpaper.data.ShipQuality
 import com.aetheris.wallpaper.data.WallpaperSettings
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
@@ -88,8 +91,23 @@ class AetherisGlRenderer(
     // Simulation state
     private var simTime = 0f
     private var shipTime = 0f
-    private var camTravelZ = 0f
+    private var demoPhase = 0.25f
+    private var camPosX = 0f
+    private var camPosZ = 0f
+    private var camPosY = 2750f
+    private var camYawRad = 0f
+    private var camPitchRad = 0f
+    private var camStateInitialized = false
     private var smoothParallax = 0.5f
+
+    // Smooth sunset palette interpolation state
+    private var curSunsetPrimary = Vec3(1.48f, 0.84f, 0.34f)
+    private var curSunsetSecondary = Vec3(1.28f, 0.68f, 0.42f)
+    private var curSunsetZenith = Vec3(0.16f, 0.34f, 0.72f)
+    private var curSunsetHorizon = Vec3(1.45f, 0.78f, 0.28f)
+    private var curSunsetBeam = 1.25f
+    private var curSunsetAerosol = 1.0f
+    private var paletteInitialized = false
 
     // Smooth sailing rock & wind gust state (matches web CloudEngine)
     private var shipRockPhase = 0f
@@ -97,7 +115,7 @@ class AetherisGlRenderer(
     private var shipGustProgress = -1f
     private var shipGustDir = 1f
 
-    private var lastProfile: ResolvedDeviceProfile = governor.resolve(com.aetheris.wallpaper.data.ShipQuality.AUTO)
+    private var lastProfile: ResolvedDeviceProfile = governor.resolve(ShipQuality.AUTO)
 
     fun onSurfaceCreated() {
         val rendererName = GLES30.glGetString(GLES30.GL_RENDERER)
@@ -218,6 +236,33 @@ class AetherisGlRenderer(
         return 1_000_000_000L / profile.targetFps.coerceIn(15, 60)
     }
 
+    private fun damp(current: Float, target: Float, lambda: Float, dt: Float): Float {
+        val alpha = 1f - exp(-lambda * dt)
+        return current + (target - current) * alpha
+    }
+
+    private fun dampVec3(current: Vec3, target: Vec3, alpha: Float): Vec3 = Vec3(
+        current.x + (target.x - current.x) * alpha,
+        current.y + (target.y - current.y) * alpha,
+        current.z + (target.z - current.z) * alpha
+    )
+
+    private fun resolveTargetAzimuthDeg(settings: WallpaperSettings, solar: SolarState): Float {
+        return when (settings.flightDirection) {
+            FlightDirection.CELESTIAL -> {
+                if (solar.elevationDeg <= -4.5f && solar.moonElevationDeg > 0f) {
+                    solar.moonAzimuthDeg
+                } else {
+                    solar.sunAzimuthDeg
+                }
+            }
+            FlightDirection.SUN -> solar.sunAzimuthDeg
+            FlightDirection.MOON -> solar.moonAzimuthDeg
+            FlightDirection.CARDINAL -> settings.flightCardinalDeg
+            FlightDirection.FREE -> settings.manualHeadingDeg
+        }
+    }
+
     fun renderFrame(dtSec: Float, settings: WallpaperSettings, targetParallax: Float) {
         if (!initialized) return
 
@@ -226,53 +271,124 @@ class AetherisGlRenderer(
         if (abs(profile.cloudScale - currentCloudScale) > 0.02f || abs(profile.shipScale - currentShipScale) > 0.02f) {
             allocateRenderTargets(profile)
         }
-        ensureShipLoaded(settings)
+        if (settings.shipEnabled) {
+            ensureShipLoaded(settings)
+        }
 
         val dt = dtSec.coerceIn(0.001f, 0.06f)
         simTime += dt
-        shipTime += dt
-        camTravelZ += settings.flightSpeed * dt * 14.5f
-        smoothParallax += (targetParallax - smoothParallax) * (1f - exp(-dt * 8f))
+
+        if (settings.appMode == AppMode.DEMO_SUNSET) {
+            demoPhase = (demoPhase + dt / 18.0f) % 1.0f
+        }
 
         val aspect = screenW.toFloat() / screenH.toFloat()
-        // Hor+ adaptive vertical FOV on narrow portrait phone screens so full ship + cloud carpet breathe cleanly
-        val fovDeg = if (aspect < 1f) (54f + (1f - aspect) * 26f).coerceIn(54f, 68f) else 54f
+        // Hor+ adaptive vertical FOV on narrow portrait phone screens so ship + cloud carpet breathe naturally
+        val fovDeg = if (aspect < 1f) (54f + (1f - aspect) * 24f).coerceIn(54f, 67f) else 54f
         val tanHalfFov = tan(Math.toRadians((fovDeg * 0.5f).toDouble())).toFloat()
 
-        // Solar & atmospheric configuration per mode
-        val (sunsetPalette, dailySunsetHour) = SolarCalculator.getDailySunsetConfig()
-        val solar = when (settings.appMode) {
-            AppMode.AUTO -> SolarCalculator.computeSolarState(SolarCalculator.getCurrentLocalHour())
-            AppMode.NOON -> {
-                val framedEl = SolarCalculator.computeScreenFramedSunElevation(
-                    cameraPitchDeg = settings.cameraPitchDeg,
-                    tanHalfFov = tanHalfFov,
-                    lensEffect = settings.lensEffect,
-                    lensBend = settings.lensBend
-                )
-                SolarCalculator.computeSolarState(12.0f, fixedElevationDeg = framedEl)
-            }
-            AppMode.SUNSET -> SolarCalculator.computeSolarState(dailySunsetHour)
-            AppMode.MANUAL -> SolarCalculator.computeSolarState(settings.manualHour)
+        // 1. Compute daily sunset config & active palette
+        val dailySunset = SolarCalculator.getDailySunsetConfig()
+        val targetPalette = SolarCalculator.resolveActivePalette(
+            requested = settings.sunsetStyle,
+            appMode = settings.appMode,
+            recommended = settings.cachedRecommendedSunset,
+            daily = dailySunset
+        )
+        if (!paletteInitialized) {
+            curSunsetPrimary = targetPalette.primary
+            curSunsetSecondary = targetPalette.secondary
+            curSunsetZenith = targetPalette.zenith
+            curSunsetHorizon = targetPalette.horizon
+            curSunsetBeam = targetPalette.beamIntensity
+            curSunsetAerosol = targetPalette.aerosol
+            paletteInitialized = true
+        } else {
+            val lerpRate = 1f - exp(-3.5f * dt)
+            curSunsetPrimary = dampVec3(curSunsetPrimary, targetPalette.primary, lerpRate)
+            curSunsetSecondary = dampVec3(curSunsetSecondary, targetPalette.secondary, lerpRate)
+            curSunsetZenith = dampVec3(curSunsetZenith, targetPalette.zenith, lerpRate)
+            curSunsetHorizon = dampVec3(curSunsetHorizon, targetPalette.horizon, lerpRate)
+            curSunsetBeam += (targetPalette.beamIntensity - curSunsetBeam) * lerpRate
+            curSunsetAerosol += (targetPalette.aerosol - curSunsetAerosol) * lerpRate
         }
-        val skyTopAmb = SolarCalculator.computeApproxZenithAmbient(solar, sunsetPalette)
+        val activePalette = SunsetPalette(
+            style = targetPalette.style,
+            name = targetPalette.name,
+            primary = curSunsetPrimary,
+            secondary = curSunsetSecondary,
+            zenith = curSunsetZenith,
+            horizon = curSunsetHorizon,
+            beamIntensity = curSunsetBeam,
+            aerosol = curSunsetAerosol
+        )
 
-        // Camera glides smoothly above the cloud carpet at ~3080m (matches web 'skim'/'cruise' sweet spot)
-        val pitchRad = Math.toRadians(settings.cameraPitchDeg.toDouble()).toFloat()
-        val parallaxYaw = (smoothParallax - 0.5f) * settings.parallaxStrength * 0.42f
-        val camForward = Vec3(sin(parallaxYaw) * cos(pitchRad), sin(pitchRad), cos(parallaxYaw) * cos(pitchRad)).normalized()
+        // 2. Solar & Moon positions
+        val solar = SolarCalculator.computeSolarState(
+            appMode = settings.appMode,
+            cameraMode = settings.cameraMode,
+            cameraPitchDeg = settings.cameraPitchDeg,
+            tanHalfFov = tanHalfFov,
+            lensEffect = settings.lensEffect,
+            lensBend = settings.lensBend,
+            manualHour = settings.manualHour,
+            demoPhase01 = demoPhase,
+            dailyConfig = dailySunset
+        )
+        val skyTopAmb = SolarCalculator.computeApproxZenithAmbient(solar, activePalette)
+
+        // 3. Camera Heading, Pitch, Altitude & True Web Flight Speed
+        val targetAzDeg = resolveTargetAzimuthDeg(settings, solar)
+        val desiredYawRad = Math.toRadians(targetAzDeg.toDouble()).toFloat()
+        val desiredPitchRad = Math.toRadians(settings.cameraPitchDeg.toDouble()).toFloat()
+        val desiredAlt = settings.cameraMode.targetAltitude
+
+        if (!camStateInitialized) {
+            camYawRad = desiredYawRad
+            camPitchRad = desiredPitchRad
+            camPosY = desiredAlt
+            camStateInitialized = true
+        } else {
+            val yawDelta = atan2(sin(desiredYawRad - camYawRad), cos(desiredYawRad - camYawRad))
+            camYawRad += yawDelta * (1f - exp(-4.5f * dt))
+            camPitchRad = damp(camPitchRad, desiredPitchRad, 4.8f, dt)
+            camPosY = damp(camPosY, desiredAlt, 2.4f, dt)
+        }
+
+        // Matches web CloudEngine.ts: baseSpeed = 88.0 * modeCfg.speedMultiplier * flightSpeed
+        val baseSpeed = 88.0f * settings.cameraMode.speedMultiplier * settings.flightSpeed
+        val flightFwdFlat = Vec3(sin(camYawRad), 0f, cos(camYawRad)).normalized()
+        val flightRightFlat = flightFwdFlat.cross(Vec3(0f, 1f, 0f)).normalized()
+
+        camPosX += flightFwdFlat.x * baseSpeed * dt
+        camPosZ += flightFwdFlat.z * baseSpeed * dt
+
+        smoothParallax += (targetParallax - smoothParallax) * (1f - exp(-8f * dt))
+        val parallaxYaw = (smoothParallax - 0.5f) * settings.parallaxStrength * 0.34f
+        val lookYawRad = camYawRad + parallaxYaw
+
+        val camForward = Vec3(
+            sin(lookYawRad) * cos(camPitchRad),
+            sin(camPitchRad),
+            cos(lookYawRad) * cos(camPitchRad)
+        ).normalized()
         val camRight = camForward.cross(Vec3(0f, 1f, 0f)).normalized()
         val camUp = camRight.cross(camForward).normalized()
-        val camPos = Vec3(0f, 3080f, camTravelZ)
+        val camPos = Vec3(camPosX, camPosY, camPosZ)
 
         val view = Math3D.lookAt(camPos, camPos + camForward, camUp)
         val proj = Math3D.perspective(fovDeg, aspect, 2.0f, 15000f)
         val viewProj = Math3D.multiply(proj, view)
 
-        val effectiveCoverage = if (settings.appMode == AppMode.AUTO && settings.cachedCloudCover > 0f) {
+        val baseCoverage = if (settings.appMode == AppMode.AUTO && settings.cachedCloudCover > 0f) {
             settings.cachedCloudCover
         } else {
             settings.cloudCoverage
+        }
+        val effectiveCoverage = if (settings.autoEvolve) {
+            (baseCoverage + sin(simTime * 0.045f) * 0.08f).coerceIn(0.08f, 0.96f)
+        } else {
+            baseCoverage
         }
 
         // ============================================================
@@ -308,12 +424,12 @@ class AetherisGlRenderer(
         GLES30.glUniform1i(uCloudMaxSteps, profile.raymarchSteps)
         GLES30.glUniform3f(uCloudSkyTopAmb, skyTopAmb.x, skyTopAmb.y, skyTopAmb.z)
 
-        GLES30.glUniform3f(uCloudSunsetPrimary, sunsetPalette.primary.x, sunsetPalette.primary.y, sunsetPalette.primary.z)
-        GLES30.glUniform3f(uCloudSunsetSecondary, sunsetPalette.secondary.x, sunsetPalette.secondary.y, sunsetPalette.secondary.z)
-        GLES30.glUniform3f(uCloudSunsetZenith, sunsetPalette.zenith.x, sunsetPalette.zenith.y, sunsetPalette.zenith.z)
-        GLES30.glUniform3f(uCloudSunsetHorizon, sunsetPalette.horizon.x, sunsetPalette.horizon.y, sunsetPalette.horizon.z)
-        GLES30.glUniform1f(uCloudSunsetBeam, sunsetPalette.beamIntensity)
-        GLES30.glUniform1f(uCloudSunsetAerosol, sunsetPalette.aerosol)
+        GLES30.glUniform3f(uCloudSunsetPrimary, activePalette.primary.x, activePalette.primary.y, activePalette.primary.z)
+        GLES30.glUniform3f(uCloudSunsetSecondary, activePalette.secondary.x, activePalette.secondary.y, activePalette.secondary.z)
+        GLES30.glUniform3f(uCloudSunsetZenith, activePalette.zenith.x, activePalette.zenith.y, activePalette.zenith.z)
+        GLES30.glUniform3f(uCloudSunsetHorizon, activePalette.horizon.x, activePalette.horizon.y, activePalette.horizon.z)
+        GLES30.glUniform1f(uCloudSunsetBeam, activePalette.beamIntensity)
+        GLES30.glUniform1f(uCloudSunsetAerosol, activePalette.aerosol)
 
         drawFullscreenQuad()
 
@@ -332,10 +448,13 @@ class AetherisGlRenderer(
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthMask(true)
 
-        val model = shipModel
+        val model = if (settings.shipEnabled) shipModel else null
         if (model != null) {
+            val shipDt = dt * settings.shipSpeed.coerceIn(0f, 2.5f)
+            shipTime += shipDt
+
             val sway = settings.shipSwayAmp
-            val rockStep = dt * 1.15f
+            val rockStep = shipDt * 1.15f
             shipRockPhase += rockStep
 
             if (shipGustProgress < 0f) {
@@ -345,7 +464,7 @@ class AetherisGlRenderer(
                     shipRockAccum = 0f
                 }
             } else {
-                shipGustProgress += dt / 11.5f
+                shipGustProgress += shipDt / 11.5f
                 if (shipGustProgress >= 1f) {
                     shipGustProgress = -1f
                     shipRockAccum = 0f
@@ -372,51 +491,54 @@ class AetherisGlRenderer(
             val gentleSway = sin(shipRockPhase * 0.45f) * 0.14f
             val lateralNorm = routeOffset + gentleSway * (1f - 0.55f * abs(routeOffset))
 
-            // Keep ship heroically centered & cleanly proportioned on portrait phone and landscape preview
-            val baseDist = if (aspect < 1f) 208f + (1f - aspect) * 44f else 186f
+            // Keep ship centered in the flight corridor ahead, sailing cleanly into the sun/moon
+            val baseDist = if (aspect < 1f) 248f + (1f - aspect) * 34f else 248f
             val surgeWave = sin(shipTime * 0.16f)
-            val shipDist = baseDist + surgeWave * 24f
+            val shipDist = (baseDist + surgeWave * 64f * settings.shipSurgeAmp).coerceIn(155f, 360f)
 
-            val maxLateral = if (aspect < 1f) 18f else 44f
-            val lateral = lateralNorm * maxLateral * sway.coerceAtMost(1.3f)
+            val maxLateral = if (aspect < 1f) 24f else 68f
+            val lateral = lateralNorm * maxLateral * sway.coerceAtMost(1.5f)
 
-            val bobY = sin(shipTime * 0.44f) * 1.7f + cos(shipTime * 0.29f) * 1.0f
+            val bobY = sin(shipTime * 0.44f) * 1.8f + cos(shipTime * 0.29f) * 1.1f
             val rollSwell = sin(shipRockPhase) * 0.048f
-            val rollRad = (rollSwell - lateralNorm * 0.075f) * sway.coerceAtMost(1.4f)
-            val pitchShipRad = (cos(shipTime * 0.34f) * 0.026f) * sway.coerceAtMost(1.4f)
+            val rollRad = (rollSwell - lateralNorm * 0.085f) * sway.coerceAtMost(1.5f)
+            val pitchShipRad = (cos(shipTime * 0.34f) * 0.024f) * sway.coerceAtMost(1.5f)
 
-            // Corridor tracks camera view softly so launcher page swipes turn ship angle rather than pushing it offscreen
-            val flatFwd = Vec3(sin(parallaxYaw), 0f, cos(parallaxYaw)).normalized()
-            val flatRight = flatFwd.cross(Vec3(0f, 1f, 0f)).normalized()
-            val shipY = camPos.y + shipDist * sin(pitchRad) - 22f + bobY
+            val refPitchRad = Math.toRadians(settings.cameraMode.targetPitchDeg.toDouble()).toFloat()
+            val shipY = camPos.y + shipDist * sin(refPitchRad) - 18f + bobY
             val shipBasePos = Vec3(
-                x = camPos.x + flatFwd.x * shipDist + flatRight.x * lateral,
+                x = camPos.x + flightFwdFlat.x * shipDist + flightRightFlat.x * lateral,
                 y = shipY,
-                z = camPos.z + flatFwd.z * shipDist + flatRight.z * lateral
+                z = camPos.z + flightFwdFlat.z * shipDist + flightRightFlat.z * lateral
             )
 
-            // Scenic 3/4 stern/bow perspective sailing ahead into the horizon, shifting gently with launcher parallax
-            val heroYawRad = 0.46f - parallaxYaw * 0.65f + lateralNorm * 0.12f
+            // Bow (+Z) aims directly toward the horizon flight focal point ahead (into Sun / Moon)
+            val focalAhead = 110f
+            val targetX = camPos.x + flightFwdFlat.x * (shipDist + focalAhead)
+            val targetZ = camPos.z + flightFwdFlat.z * (shipDist + focalAhead)
+            val bowAimYawRad = atan2(targetX - shipBasePos.x, targetZ - shipBasePos.z)
+            val yawOffsetRad = Math.toRadians(settings.shipModelYawDeg.toDouble()).toFloat()
+
             val shipMat = Math3D.buildShipModelMatrix(
                 pos = shipBasePos,
-                yawRad = heroYawRad,
+                yawRad = bowAimYawRad + yawOffsetRad,
                 pitchRad = pitchShipRad,
                 rollRad = rollRad,
-                scale = 0.92f
+                scale = settings.shipModelScale.coerceIn(0.4f, 2.2f)
             )
 
             // 2A. Draw Ship Hull, Deck, Masts, Gold Trim, Windows, Lanterns, Sails, Flags & Rigging
             GLES30.glUseProgram(shipProg)
             GLES30.glUniformMatrix4fv(uShipModel, 1, false, shipMat, 0)
             GLES30.glUniformMatrix4fv(uShipViewProj, 1, false, viewProj, 0)
-            GLES30.glUniform1f(uShipTime, simTime)
+            GLES30.glUniform1f(uShipTime, simTime * 0.35f + shipTime * 0.65f)
             bindTex2D(uShipCloudDepthTex, 1, cloudRawTex)
             GLES30.glUniform2f(uShipResolution, sceneW.toFloat(), sceneH.toFloat())
             GLES30.glUniform3f(uShipCameraPos, camPos.x, camPos.y, camPos.z)
             GLES30.glUniform3f(uShipSunDir, solar.sunDir.x, solar.sunDir.y, solar.sunDir.z)
             GLES30.glUniform3f(uShipMoonDir, solar.moonDir.x, solar.moonDir.y, solar.moonDir.z)
-            GLES30.glUniform3f(uShipSunsetPrimary, sunsetPalette.primary.x, sunsetPalette.primary.y, sunsetPalette.primary.z)
-            GLES30.glUniform3f(uShipSunsetSecondary, sunsetPalette.secondary.x, sunsetPalette.secondary.y, sunsetPalette.secondary.z)
+            GLES30.glUniform3f(uShipSunsetPrimary, activePalette.primary.x, activePalette.primary.y, activePalette.primary.z)
+            GLES30.glUniform3f(uShipSunsetSecondary, activePalette.secondary.x, activePalette.secondary.y, activePalette.secondary.z)
             GLES30.glUniform1f(uShipSunsetWeight, solar.sunsetWeight)
             GLES30.glUniform1f(uShipNightWeight, solar.nightWeight)
             GLES30.glUniform1i(uShipLanternCount, profile.lanternCount)
@@ -461,13 +583,13 @@ class AetherisGlRenderer(
             GLES30.glUseProgram(carrierCloudProg)
             GLES30.glUniformMatrix4fv(uCarrierModel, 1, false, shipMat, 0)
             GLES30.glUniformMatrix4fv(uCarrierViewProj, 1, false, viewProj, 0)
-            GLES30.glUniform1f(uCarrierTime, simTime)
+            GLES30.glUniform1f(uCarrierTime, simTime * 0.35f + shipTime * 0.65f)
             GLES30.glUniform3f(uCarrierSunDir, solar.sunDir.x, solar.sunDir.y, solar.sunDir.z)
             GLES30.glUniform3f(uCarrierMoonDir, solar.moonDir.x, solar.moonDir.y, solar.moonDir.z)
             GLES30.glUniform1f(uCarrierSunsetWeight, solar.sunsetWeight)
             GLES30.glUniform1f(uCarrierNightWeight, solar.nightWeight)
-            GLES30.glUniform3f(uCarrierSunsetPrimary, sunsetPalette.primary.x, sunsetPalette.primary.y, sunsetPalette.primary.z)
-            GLES30.glUniform3f(uCarrierSunsetSecondary, sunsetPalette.secondary.x, sunsetPalette.secondary.y, sunsetPalette.secondary.z)
+            GLES30.glUniform3f(uCarrierSunsetPrimary, activePalette.primary.x, activePalette.primary.y, activePalette.primary.z)
+            GLES30.glUniform3f(uCarrierSunsetSecondary, activePalette.secondary.x, activePalette.secondary.y, activePalette.secondary.z)
             GLES30.glUniform3f(uCarrierCameraPos, camPos.x, camPos.y, camPos.z)
             bindTex2D(uCarrierCloudDepthTex, 0, cloudRawTex)
             bindTex3D(uCarrierBaseNoise, 1, textures.baseNoiseTex)
@@ -492,7 +614,7 @@ class AetherisGlRenderer(
         bindTex2D(uCompSceneTex, 0, sceneColorTex)
         bindTex2D(uCompBlueNoise, 1, textures.blueNoiseTex)
         GLES30.glUniform2f(uCompTexelSize, 1f / sceneW, 1f / sceneH)
-        GLES30.glUniform1f(uCompExposure, settings.exposure)
+        GLES30.glUniform1f(uCompExposure, solar.autoExposure * settings.exposure)
         drawFullscreenQuad()
     }
 
@@ -520,9 +642,9 @@ class AetherisGlRenderer(
             ShipPreset.GALLEON -> ShipMeshBuilder.buildGalleon()
             ShipPreset.CUSTOM -> {
                 if (!uri.isNullOrBlank()) {
-                    GltfBinaryLoader.loadFromUri(context, uri) ?: ShipMeshBuilder.buildGalleon()
+                    GltfBinaryLoader.loadFromUri(context, uri) ?: ShipMeshBuilder.buildFrigate()
                 } else {
-                    ShipMeshBuilder.buildGalleon()
+                    ShipMeshBuilder.buildFrigate()
                 }
             }
         }

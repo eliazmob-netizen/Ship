@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -87,9 +89,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.aetheris.wallpaper.data.AppMode
+import com.aetheris.wallpaper.data.CameraMode
+import com.aetheris.wallpaper.data.FlightDirection
 import com.aetheris.wallpaper.data.SettingsRepository
 import com.aetheris.wallpaper.data.ShipPreset
 import com.aetheris.wallpaper.data.ShipQuality
+import com.aetheris.wallpaper.data.SunsetStyle
 import com.aetheris.wallpaper.data.WallpaperSettings
 import com.aetheris.wallpaper.engine.AetherisGlRenderer
 import com.aetheris.wallpaper.engine.DeviceGovernor
@@ -104,6 +109,25 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.roundToInt
+
+private val COMPASS_POINTS: List<Pair<String, Float>> = listOf(
+    "С" to 0f,
+    "СВ" to 45f,
+    "В" to 90f,
+    "ЮВ" to 135f,
+    "Ю" to 180f,
+    "ЮЗ" to 225f,
+    "З" to 270f,
+    "СЗ" to 315f
+)
+
+private val MANUAL_SUNSET_CYCLE: List<SunsetStyle> = listOf(
+    SunsetStyle.AMBER_GOLD,
+    SunsetStyle.CRIMSON_HORIZON,
+    SunsetStyle.ROSE_VIOLET,
+    SunsetStyle.VOLCANIC_MAGENTA,
+    SunsetStyle.NORDIC_COPPER
+)
 
 class SettingsActivity : ComponentActivity() {
 
@@ -161,6 +185,28 @@ private fun AetherisSettingsScreen(
     var showAbout by remember { mutableStateOf(false) }
     var fullScreenPreviewOpen by remember { mutableStateOf(false) }
 
+    val updateSettings: ((WallpaperSettings) -> WallpaperSettings) -> Unit = { transform ->
+        scope.launch { repository.update(transform) }
+    }
+
+    val selectSunsetStyle: (SunsetStyle) -> Unit = { style ->
+        updateSettings { cur ->
+            val nextMode = if (cur.appMode == AppMode.NOON || cur.appMode == AppMode.NIGHT || cur.appMode == AppMode.AUTO) {
+                AppMode.SUNSET
+            } else {
+                cur.appMode
+            }
+            cur.copy(sunsetStyle = style, appMode = nextMode)
+        }
+    }
+
+    val stepSunsetStyle: (Int) -> Unit = { delta ->
+        val curIdx = MANUAL_SUNSET_CYCLE.indexOf(settings.sunsetStyle)
+        val baseIdx = if (curIdx >= 0) curIdx else 0
+        val nextIdx = ((baseIdx + delta) % MANUAL_SUNSET_CYCLE.size + MANUAL_SUNSET_CYCLE.size) % MANUAL_SUNSET_CYCLE.size
+        selectSunsetStyle(MANUAL_SUNSET_CYCLE[nextIdx])
+    }
+
     val glbLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -178,16 +224,21 @@ private fun AetherisSettingsScreen(
                     displayName = c.getString(idx) ?: displayName
                 }
             }
-            scope.launch {
-                repository.update {
-                    it.copy(
-                        shipPreset = ShipPreset.CUSTOM,
-                        customGlbUri = uri.toString(),
-                        customGlbName = displayName
-                    )
-                }
+            updateSettings {
+                it.copy(
+                    shipEnabled = true,
+                    shipPreset = ShipPreset.CUSTOM,
+                    customGlbUri = uri.toString(),
+                    customGlbName = displayName
+                )
             }
         }
+    }
+
+    val dailySunset = remember { SolarCalculator.getDailySunsetConfig() }
+    val dailyPaletteName = remember(dailySunset) { SolarCalculator.getPalette(dailySunset.style).name }
+    val activeSpeedKnots = remember(settings.cameraMode, settings.flightSpeed) {
+        (88f * settings.cameraMode.speedMultiplier * settings.flightSpeed * 1.94384f).roundToInt()
     }
 
     Box(
@@ -200,7 +251,7 @@ private fun AetherisSettingsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp)
+                    .height(270.dp)
                     .background(Color.Black)
                     .clickable { fullScreenPreviewOpen = true }
             ) {
@@ -214,7 +265,7 @@ private fun AetherisSettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(72.dp)
+                        .height(68.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
@@ -239,19 +290,16 @@ private fun AetherisSettingsScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "${profile.effectiveQuality.titleRu} · ${profile.targetFps} FPS" +
-                                (if (profile.powerSaveActive) " · Энергосбережение" else ""),
+                            text = "${profile.effectiveQuality.titleRu} · ${profile.targetFps} FPS · $activeSpeedKnots уз",
                             fontSize = 11.sp,
                             color = Color(0xFFFBBF24)
                         )
                     }
                     Row {
                         IconButton(
-                            onClick = {
-                                scope.launch { repository.update { WallpaperSettings() } }
-                            }
+                            onClick = { updateSettings { WallpaperSettings() } }
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Сброс", tint = Color.White)
+                            Icon(Icons.Default.Refresh, contentDescription = "Сбросить настройки", tint = Color.White)
                         }
                         IconButton(onClick = { showAbout = true }) {
                             Icon(Icons.Default.Info, contentDescription = "О нас", tint = Color.White)
@@ -259,7 +307,7 @@ private fun AetherisSettingsScreen(
                     }
                 }
 
-                // Interactive Full-Screen Preview trigger pill on preview corner
+                // Interactive Full-Screen Preview button
                 Surface(
                     onClick = { fullScreenPreviewOpen = true },
                     shape = RoundedCornerShape(10.dp),
@@ -297,70 +345,340 @@ private fun AetherisSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Mode selection (Auto / Noon / Sunset / Manual)
-                SectionCard(title = "Режим сцены") {
+                // 1. Scene Mode Selection (Auto / Noon / Sunset / August Night / Demo Sunset / Manual)
+                SectionCard(title = "Время и режим сцены") {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AppMode.entries.forEach { mode ->
-                            val selected = settings.appMode == mode
                             SelectorTile(
                                 label = mode.titleRu,
-                                selected = selected,
-                                onClick = {
-                                    scope.launch { repository.update { it.copy(appMode = mode) } }
-                                }
+                                selected = settings.appMode == mode,
+                                onClick = { updateSettings { it.copy(appMode = mode) } }
                             )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    val desc = if (settings.appMode == AppMode.SUNSET) {
-                        val (palette, _) = SolarCalculator.getDailySunsetConfig()
-                        "Закат дня: ${palette.name}"
-                    } else {
-                        settings.appMode.subtitleRu
+                    Spacer(Modifier.height(8.dp))
+                    val desc = when (settings.appMode) {
+                        AppMode.SUNSET -> {
+                            val activeStyleName = if (settings.sunsetStyle == SunsetStyle.AUTO) {
+                                "Закат дня: $dailyPaletteName"
+                            } else {
+                                "Стиль: ${settings.sunsetStyle.titleRu}"
+                            }
+                            activeStyleName
+                        }
+                        else -> settings.appMode.subtitleRu
                     }
                     Text(desc, fontSize = 12.sp, color = Color(0xFF94A3B8))
+
+                    Spacer(Modifier.height(8.dp))
+                    val h = settings.manualHour.toInt()
+                    val m = ((settings.manualHour - h) * 60f).roundToInt().coerceIn(0, 59)
+                    SettingSlider(
+                        label = "Время суток (ручной сдвиг)",
+                        value = settings.manualHour,
+                        valueText = String.format(Locale.US, "%02d:%02d", h, m),
+                        range = 0f..23.95f,
+                        onValueChange = { v ->
+                            updateSettings { it.copy(manualHour = v, appMode = AppMode.MANUAL) }
+                        }
+                    )
                 }
 
-                // Ship selection & Quality
-                SectionCard(title = "Небесный корабль и графика") {
+                // 2. Sunset Style Carousel & Palette Selector (always visible!)
+                SectionCard(title = "Варианты заката (5 стилей + авто)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { stepSunsetStyle(-1) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155))
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Предыдущий закат", tint = Color.White)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val shownTitle = if (settings.sunsetStyle == SunsetStyle.AUTO) {
+                                "Авто ($dailyPaletteName)"
+                            } else {
+                                settings.sunsetStyle.titleRu
+                            }
+                            Text(
+                                text = shownTitle,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(settings.sunsetStyle.swatchHex)
+                            )
+                            Text(
+                                text = "Нажмите стрелки или палитру ниже",
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { stepSunsetStyle(1) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155))
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Следующий закат", tint = Color.White)
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ShipPreset.entries.forEach { preset ->
-                            val selected = settings.shipPreset == preset
+                        SunsetStyle.entries.forEach { style ->
+                            val selected = settings.sunsetStyle == style
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) Color(0xFFF59E0B) else Color(0xFF1A2234))
+                                    .clickable { selectSunsetStyle(style) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(style.swatchHex))
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = style.titleRu,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color(0xFF0A0D14) else Color(0xFFE2E8F0)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Course, Flight Direction, Camera Altitude & Lens
+                SectionCard(title = "Курс, высота и камера") {
+                    Text("Направление полёта", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FlightDirection.entries.forEach { dir ->
                             SelectorTile(
-                                label = if (preset == ShipPreset.CUSTOM && settings.customGlbName != null) {
-                                    settings.customGlbName!!
-                                } else preset.titleRu,
-                                selected = selected,
+                                label = dir.titleRu,
+                                selected = settings.flightDirection == dir,
+                                onClick = { updateSettings { it.copy(flightDirection = dir) } }
+                            )
+                        }
+                    }
+
+                    if (settings.flightDirection == FlightDirection.CARDINAL) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("Сторона света", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            COMPASS_POINTS.forEach { (label, deg) ->
+                                SelectorTile(
+                                    label = label,
+                                    selected = settings.flightCardinalDeg == deg,
+                                    onClick = { updateSettings { it.copy(flightCardinalDeg = deg) } }
+                                )
+                            }
+                        }
+                    }
+
+                    if (settings.flightDirection == FlightDirection.FREE) {
+                        Spacer(Modifier.height(8.dp))
+                        SettingSlider(
+                            label = "Курс полёта",
+                            value = settings.manualHeadingDeg,
+                            valueText = "${settings.manualHeadingDeg.roundToInt()}°",
+                            range = 0f..359f,
+                            onValueChange = { v -> updateSettings { it.copy(manualHeadingDeg = v) } }
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("Эшелон высоты", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CameraMode.entries.forEach { mode ->
+                            SelectorTile(
+                                label = "${mode.titleRu} (${mode.targetAltitude.toInt()} м)",
+                                selected = settings.cameraMode == mode,
                                 onClick = {
-                                    if (preset == ShipPreset.CUSTOM && settings.customGlbUri == null) {
-                                        glbLauncher.launch(arrayOf("model/gltf-binary", "application/octet-stream", "*/*"))
-                                    } else {
-                                        scope.launch { repository.update { it.copy(shipPreset = preset) } }
+                                    updateSettings {
+                                        it.copy(
+                                            cameraMode = mode,
+                                            cameraPitchDeg = mode.targetPitchDeg
+                                        )
                                     }
                                 }
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            glbLauncher.launch(arrayOf("model/gltf-binary", "application/octet-stream", "*/*"))
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Color(0xFF334155))
+
+                    Spacer(Modifier.height(10.dp))
+                    SettingSlider(
+                        label = "Скорость полёта",
+                        value = settings.flightSpeed,
+                        valueText = "${String.format(Locale.US, "%.1f", settings.flightSpeed)}× ($activeSpeedKnots уз)",
+                        range = 0f..6f,
+                        onValueChange = { v -> updateSettings { it.copy(flightSpeed = v) } }
+                    )
+                    SettingSlider(
+                        label = "Наклон камеры",
+                        value = settings.cameraPitchDeg,
+                        valueText = "${String.format(Locale.US, "%.1f", settings.cameraPitchDeg)}°",
+                        range = -30f..20f,
+                        onValueChange = { v -> updateSettings { it.copy(cameraPitchDeg = v) } }
+                    )
+                    SettingSlider(
+                        label = "Эффект линзы",
+                        value = settings.lensEffect,
+                        valueText = "${(settings.lensEffect * 100).roundToInt()}%",
+                        range = 0f..1f,
+                        onValueChange = { v -> updateSettings { it.copy(lensEffect = v) } }
+                    )
+                    SettingSlider(
+                        label = "Изгиб облачного горизонта",
+                        value = settings.lensBend,
+                        valueText = "${(settings.lensBend * 100).roundToInt()}%",
+                        range = -1f..1f,
+                        onValueChange = { v -> updateSettings { it.copy(lensBend = v) } }
+                    )
+                    SettingSlider(
+                        label = "Параллакс рабочего стола",
+                        value = settings.parallaxStrength,
+                        valueText = "${(settings.parallaxStrength * 100).roundToInt()}%",
+                        range = 0f..1f,
+                        onValueChange = { v -> updateSettings { it.copy(parallaxStrength = v) } }
+                    )
+                }
+
+                // 4. Ship Selection, Motion, Transform & Quality
+                SectionCard(title = "Небесный корабль") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF59E0B))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Загрузить свою модель (.GLB)", color = Color.White, fontSize = 13.sp)
+                        Text("Корабль в небе", fontSize = 13.sp, color = Color(0xFFE2E8F0))
+                        SelectorTile(
+                            label = if (settings.shipEnabled) "Включён" else "Выключен",
+                            selected = settings.shipEnabled,
+                            onClick = { updateSettings { it.copy(shipEnabled = !it.shipEnabled) } }
+                        )
                     }
 
                     Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ShipPreset.entries.forEach { preset ->
+                            SelectorTile(
+                                label = if (preset == ShipPreset.CUSTOM && settings.customGlbName != null) {
+                                    settings.customGlbName!!
+                                } else preset.titleRu,
+                                selected = settings.shipPreset == preset,
+                                onClick = {
+                                    if (preset == ShipPreset.CUSTOM && settings.customGlbUri == null) {
+                                        glbLauncher.launch(arrayOf("model/gltf-binary", "application/octet-stream", "*/*"))
+                                    } else {
+                                        updateSettings { it.copy(shipPreset = preset, shipEnabled = true) }
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                glbLauncher.launch(arrayOf("model/gltf-binary", "application/octet-stream", "*/*"))
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155))
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF59E0B))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Загрузить .GLB", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                updateSettings { it.copy(shipModelYawDeg = (it.shipModelYawDeg + 180) % 360) }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155))
+                        ) {
+                            Text("Развернуть 180°", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                updateSettings { it.copy(shipModelYawDeg = (it.shipModelYawDeg + 90) % 360) }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155))
+                        ) {
+                            Text("Поворот: ${settings.shipModelYawDeg}°", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    SettingSlider(
+                        label = "Масштаб корабля",
+                        value = settings.shipModelScale,
+                        valueText = "${String.format(Locale.US, "%.2f", settings.shipModelScale)}×",
+                        range = 0.4f..2.2f,
+                        onValueChange = { v -> updateSettings { it.copy(shipModelScale = v) } }
+                    )
+                    SettingSlider(
+                        label = "Скорость качки и парусов",
+                        value = settings.shipSpeed,
+                        valueText = "${String.format(Locale.US, "%.1f", settings.shipSpeed)}×",
+                        range = 0f..2.5f,
+                        onValueChange = { v -> updateSettings { it.copy(shipSpeed = v) } }
+                    )
+                    SettingSlider(
+                        label = "Амплитуда покачиваний",
+                        value = settings.shipSwayAmp,
+                        valueText = "${(settings.shipSwayAmp * 100).roundToInt()}%",
+                        range = 0f..2.0f,
+                        onValueChange = { v -> updateSettings { it.copy(shipSwayAmp = v) } }
+                    )
+                    SettingSlider(
+                        label = "Удаление и приближение",
+                        value = settings.shipSurgeAmp,
+                        valueText = "${(settings.shipSurgeAmp * 100).roundToInt()}%",
+                        range = 0f..2.0f,
+                        onValueChange = { v -> updateSettings { it.copy(shipSurgeAmp = v) } }
+                    )
+                    SettingSlider(
+                        label = "Покачиваний до порыва",
+                        value = settings.shipGustRocks.toFloat(),
+                        valueText = "${settings.shipGustRocks}",
+                        range = 1f..20f,
+                        onValueChange = { v -> updateSettings { it.copy(shipGustRocks = v.roundToInt()) } }
+                    )
+
+                    Spacer(Modifier.height(6.dp))
                     Text("Качество рендера", fontSize = 12.sp, color = Color(0xFFCBD5E1))
                     Spacer(Modifier.height(6.dp))
                     FlowRow(
@@ -371,9 +689,7 @@ private fun AetherisSettingsScreen(
                             SelectorTile(
                                 label = q.titleRu,
                                 selected = settings.shipQuality == q,
-                                onClick = {
-                                    scope.launch { repository.update { it.copy(shipQuality = q) } }
-                                }
+                                onClick = { updateSettings { it.copy(shipQuality = q) } }
                             )
                         }
                     }
@@ -385,92 +701,42 @@ private fun AetherisSettingsScreen(
                     )
                 }
 
-                // Camera, Motion, Lens & Atmosphere Controls
-                SectionCard(title = "Камера, линза и движение") {
-                    SettingSlider(
-                        label = "Наклон камеры",
-                        value = settings.cameraPitchDeg,
-                        valueText = "${String.format(Locale.US, "%.1f", settings.cameraPitchDeg)}°",
-                        range = -15f..15f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(cameraPitchDeg = v) } } }
-                    )
-                    SettingSlider(
-                        label = "Скорость полёта",
-                        value = settings.flightSpeed,
-                        valueText = String.format(Locale.US, "%.1f", settings.flightSpeed),
-                        range = 0f..6f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(flightSpeed = v) } } }
-                    )
-                    SettingSlider(
-                        label = "Амплитуда покачиваний",
-                        value = settings.shipSwayAmp,
-                        valueText = "${(settings.shipSwayAmp * 100).roundToInt()}%",
-                        range = 0f..1.5f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(shipSwayAmp = v) } } }
-                    )
-                    SettingSlider(
-                        label = "Порывы ветра (цикл)",
-                        value = settings.shipGustRocks.toFloat(),
-                        valueText = "${settings.shipGustRocks}",
-                        range = 2f..20f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(shipGustRocks = v.roundToInt()) } } }
-                    )
-                    SettingSlider(
-                        label = "Эффект линзы",
-                        value = settings.lensEffect,
-                        valueText = "${(settings.lensEffect * 100).roundToInt()}%",
-                        range = 0f..1f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(lensEffect = v) } } }
-                    )
-                    SettingSlider(
-                        label = "Изгиб горизонта",
-                        value = settings.lensBend,
-                        valueText = "${(settings.lensBend * 100).roundToInt()}%",
-                        range = -0.5f..0.8f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(lensBend = v) } } }
-                    )
-                    SettingSlider(
-                        label = "Параллакс рабочего стола",
-                        value = settings.parallaxStrength,
-                        valueText = "${(settings.parallaxStrength * 100).roundToInt()}%",
-                        range = 0f..1f,
-                        onValueChange = { v -> scope.launch { repository.update { it.copy(parallaxStrength = v) } } }
-                    )
-                }
-
-                if (settings.appMode == AppMode.MANUAL) {
-                    SectionCard(title = "Ручное время и облака") {
-                        val h = settings.manualHour.toInt()
-                        val m = ((settings.manualHour - h) * 60f).roundToInt()
-                        SettingSlider(
-                            label = "Время суток",
-                            value = settings.manualHour,
-                            valueText = String.format(Locale.US, "%02d:%02d", h, m.coerceIn(0, 59)),
-                            range = 0f..23.9f,
-                            onValueChange = { v -> scope.launch { repository.update { it.copy(manualHour = v) } } }
-                        )
-                        SettingSlider(
-                            label = "Облачность",
-                            value = settings.cloudCoverage,
-                            valueText = "${(settings.cloudCoverage * 100).roundToInt()}%",
-                            range = 0.1f..0.92f,
-                            onValueChange = { v -> scope.launch { repository.update { it.copy(cloudCoverage = v) } } }
-                        )
-                        SettingSlider(
-                            label = "Плотность облаков",
-                            value = settings.cloudDensity,
-                            valueText = String.format(Locale.US, "%.2f", settings.cloudDensity),
-                            range = 0.4f..1.6f,
-                            onValueChange = { v -> scope.launch { repository.update { it.copy(cloudDensity = v) } } }
-                        )
-                        SettingSlider(
-                            label = "Экспозиция",
-                            value = settings.exposure,
-                            valueText = String.format(Locale.US, "%.2f", settings.exposure),
-                            range = 0.7f..1.6f,
-                            onValueChange = { v -> scope.launch { repository.update { it.copy(exposure = v) } } }
+                // 5. Clouds & Exposure (always visible!)
+                SectionCard(title = "Облачный ковёр и свет") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Автоизменение плотности", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                        SelectorTile(
+                            label = if (settings.autoEvolve) "Авто плотность" else "Фиксировано",
+                            selected = settings.autoEvolve,
+                            onClick = { updateSettings { it.copy(autoEvolve = !it.autoEvolve) } }
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    SettingSlider(
+                        label = "Кучность облаков (Мало — Ковёр)",
+                        value = settings.cloudCoverage,
+                        valueText = "${(settings.cloudCoverage * 100).roundToInt()}%",
+                        range = 0.05f..1.0f,
+                        onValueChange = { v -> updateSettings { it.copy(cloudCoverage = v) } }
+                    )
+                    SettingSlider(
+                        label = "Плотность облаков",
+                        value = settings.cloudDensity,
+                        valueText = "${(settings.cloudDensity * 100).roundToInt()}%",
+                        range = 0.5f..1.5f,
+                        onValueChange = { v -> updateSettings { it.copy(cloudDensity = v) } }
+                    )
+                    SettingSlider(
+                        label = "Экспозиция (яркость)",
+                        value = settings.exposure,
+                        valueText = "${String.format(Locale.US, "%.2f", settings.exposure)}×",
+                        range = 0.7f..1.5f,
+                        onValueChange = { v -> updateSettings { it.copy(exposure = v) } }
+                    )
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -522,8 +788,11 @@ private fun AetherisSettingsScreen(
 
         if (fullScreenPreviewOpen) {
             FullScreenWallpaperPreview(
+                settings = settings,
                 settingsRef = settingsRef,
                 governor = governor,
+                onSelectMode = { mode -> updateSettings { it.copy(appMode = mode) } },
+                onStepSunset = stepSunsetStyle,
                 onDismiss = { fullScreenPreviewOpen = false },
                 onApplyLiveWallpaper = onApplyLiveWallpaper
             )
@@ -537,11 +806,11 @@ private fun AetherisSettingsScreen(
             title = { Text("Живые обои Aetheris", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Нативный OpenGL ES 3.0 рендер объёмных облаков, физической атмосферы и парусников с несущим облаком.\n\n" +
-                        "Оптимизация и энергия:\n" +
+                    "Нативный OpenGL ES 3.0 рендер объёмных облаков, физической атмосферы, луны, звёзд и парусников с несущим облаком.\n\n" +
+                        "• Курс на солнце, луну или стороны света\n" +
+                        "• 5 палитр заката и режим Августовской ночи\n" +
                         "• Полная остановка рендера при сворачивании экрана\n" +
-                        "• Адаптивное разрешение облаков и корабля с VSync-синхронизацией\n" +
-                        "• Автоподстройка под GPU, ОЗУ, энергосбережение и температуру",
+                        "• Адаптивное разрешение и плавный VSync",
                     color = Color(0xFFCBD5E1),
                     fontSize = 13.sp
                 )
@@ -557,8 +826,11 @@ private fun AetherisSettingsScreen(
 
 @Composable
 private fun FullScreenWallpaperPreview(
+    settings: WallpaperSettings,
     settingsRef: AtomicReference<WallpaperSettings>,
     governor: DeviceGovernor,
+    onSelectMode: (AppMode) -> Unit,
+    onStepSunset: (Int) -> Unit,
     onDismiss: () -> Unit,
     onApplyLiveWallpaper: () -> Unit
 ) {
@@ -597,7 +869,6 @@ private fun FullScreenWallpaperPreview(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Realistic Launcher Home Screen Overlay so user can inspect real screen framing & legibility
         if (showLauncherMockup) {
             Column(
                 modifier = Modifier
@@ -606,7 +877,6 @@ private fun FullScreenWallpaperPreview(
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top clock/calendar widget + app icons row
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -650,16 +920,15 @@ private fun FullScreenWallpaperPreview(
                     }
                 }
 
-                // Bottom page dots + dock bar above action controls
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 86.dp),
+                        .padding(bottom = 132.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Проведите влево/вправо для проверки параллакса",
+                        text = "Проведите влево/вправо для параллакса",
                         fontSize = 11.sp,
                         color = Color(0xCCFFFFFF)
                     )
@@ -693,61 +962,135 @@ private fun FullScreenWallpaperPreview(
             }
         }
 
-        // Floating Bottom Preview Control Bar
-        Row(
+        // Quick Floating Mode + Sunset Switcher + Action Bar
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                onClick = onDismiss,
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xCC0A0E17),
-                border = BorderStroke(1.dp, Color(0x44FFFFFF))
+                border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier.padding(12.dp),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            AppMode.AUTO to "Авто",
+                            AppMode.NOON to "Полдень",
+                            AppMode.SUNSET to "Закат",
+                            AppMode.NIGHT to "Ночь"
+                        ).forEach { (mode, shortLabel) ->
+                            val selected = settings.appMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) Color(0xFFF59E0B) else Color(0xFF1A2234))
+                                    .clickable { onSelectMode(mode) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = shortLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color(0xFF0A0D14) else Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { onStepSunset(-1) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Предыдущий закат", tint = Color.White)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(settings.sunsetStyle.swatchHex))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Закат: ${settings.sunsetStyle.titleRu}",
+                                fontSize = 12.sp,
+                                color = Color.White
+                            )
+                        }
+                        IconButton(onClick = { onStepSunset(1) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Следующий закат", tint = Color.White)
+                        }
+                    }
                 }
             }
 
-            Surface(
-                onClick = { showLauncherMockup = !showLauncherMockup },
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xCC0A0E17),
-                border = BorderStroke(1.dp, Color(0x44FFFFFF))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (showLauncherMockup) "Скрыть иконки" else "Макет экрана",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)
-                )
-            }
+                Surface(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xCC0A0E17),
+                    border = BorderStroke(1.dp, Color(0x44FFFFFF))
+                ) {
+                    Box(
+                        modifier = Modifier.padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White)
+                    }
+                }
 
-            Button(
-                onClick = onApplyLiveWallpaper,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
-            ) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF0A0D14))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Применить",
-                    color = Color(0xFF0A0D14),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
+                Surface(
+                    onClick = { showLauncherMockup = !showLauncherMockup },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xCC0A0E17),
+                    border = BorderStroke(1.dp, Color(0x44FFFFFF))
+                ) {
+                    Text(
+                        text = if (showLauncherMockup) "Скрыть иконки" else "Макет экрана",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)
+                    )
+                }
+
+                Button(
+                    onClick = onApplyLiveWallpaper,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF0A0D14))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Применить",
+                        color = Color(0xFF0A0D14),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
             }
         }
     }
