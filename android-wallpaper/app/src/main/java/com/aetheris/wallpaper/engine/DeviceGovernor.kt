@@ -61,10 +61,10 @@ class DeviceGovernor(private val context: Context) {
         val baseProfile = when (effective) {
             ShipQuality.LOW -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.LOW,
-                targetFps = 24,
+                targetFps = 30,
                 cloudScale = 0.28f,
-                raymarchSteps = 26,
-                shipScale = 0.72f,
+                raymarchSteps = 24,
+                shipScale = 0.68f,
                 lanternCount = 0,
                 cloudQualityFloat = 0f,
                 gpuName = cachedRenderer,
@@ -75,9 +75,9 @@ class DeviceGovernor(private val context: Context) {
             ShipQuality.MEDIUM -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.MEDIUM,
                 targetFps = 30,
-                cloudScale = 0.36f,
-                raymarchSteps = 34,
-                shipScale = 0.85f,
+                cloudScale = 0.34f,
+                raymarchSteps = 32,
+                shipScale = 0.78f,
                 lanternCount = 1,
                 cloudQualityFloat = 1f,
                 gpuName = cachedRenderer,
@@ -87,10 +87,10 @@ class DeviceGovernor(private val context: Context) {
             )
             ShipQuality.HIGH, ShipQuality.AUTO -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.HIGH,
-                targetFps = 45,
-                cloudScale = 0.45f,
-                raymarchSteps = 44,
-                shipScale = 1.0f,
+                targetFps = 60,
+                cloudScale = 0.40f,
+                raymarchSteps = 40,
+                shipScale = 0.88f,
                 lanternCount = 2,
                 cloudQualityFloat = 2f,
                 gpuName = cachedRenderer,
@@ -100,10 +100,10 @@ class DeviceGovernor(private val context: Context) {
             )
         }
 
-        // Strict FPS cap during power save or thermal pressure even on manual HIGH
+        // Strict FPS cap during power save or thermal pressure while keeping clean divisor cadence
         val cappedFps = when {
             powerSave -> minOf(baseProfile.targetFps, 24)
-            thermal -> minOf(baseProfile.targetFps, 26)
+            thermal -> minOf(baseProfile.targetFps, 30)
             else -> baseProfile.targetFps
         }
         return baseProfile.copy(targetFps = cappedFps)
@@ -111,13 +111,13 @@ class DeviceGovernor(private val context: Context) {
 
     private fun detectHardwareTier(renderer: String, ramGb: Float): ShipQuality {
         val g = renderer.lowercase(Locale.ROOT)
-        val highEndRegex = Regex("(adreno.*(740|750|830|735)|immortalis|mali-g715|mali-g720|xclipse 9[24]0)")
+        val highEndRegex = Regex("(adreno.*(720|730|735|740|750|830)|immortalis|mali-g715|mali-g720|xclipse 9[24]0)")
         val lowEndRegex = Regex("(powervr|adreno.*(5[0-3][0-9]|610)|mali-(g5[27]|t[678]))")
 
         return when {
-            highEndRegex.containsMatchIn(g) && ramGb >= 7.0f -> ShipQuality.HIGH
+            highEndRegex.containsMatchIn(g) && ramGb >= 6.5f -> ShipQuality.HIGH
             lowEndRegex.containsMatchIn(g) || ramGb < 4.2f -> ShipQuality.LOW
-            ramGb >= 10.5f -> ShipQuality.HIGH
+            ramGb >= 10.0f -> ShipQuality.HIGH
             else -> ShipQuality.MEDIUM
         }
     }

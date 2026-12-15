@@ -107,8 +107,9 @@ class AetherisWallpaperService : WallpaperService() {
             val settings = settingsRef.get()
             val minIntervalNs = thread.getFrameIntervalNs(settings)
 
-            if (lastRenderNs == 0L || (frameTimeNanos - lastRenderNs) >= (minIntervalNs * 0.88).toLong()) {
-                val dt = if (lastRenderNs == 0L) 0.033f else ((frameTimeNanos - lastRenderNs) / 1e9f)
+            // 2.5ms tolerance prevents 60Hz/120Hz Choreographer jitter from dropping alternating frames
+            if (lastRenderNs == 0L || (frameTimeNanos - lastRenderNs) >= (minIntervalNs - 2_500_000L).coerceAtLeast(0L)) {
+                val dt = if (lastRenderNs == 0L) 0.016f else ((frameTimeNanos - lastRenderNs) / 1e9f)
                 lastRenderNs = frameTimeNanos
                 thread.requestDraw(dt, settings, launcherParallax)
             }
@@ -142,7 +143,7 @@ class AetherisWallpaperService : WallpaperService() {
             private val wakeCondition = lock.newCondition()
             private var running = true
             private var drawPending = false
-            private var pendingDt = 0.033f
+            private var pendingDt = 0.016f
             private var pendingSettings = WallpaperSettings()
             private var pendingParallax = 0.5f
 
@@ -194,7 +195,7 @@ class AetherisWallpaperService : WallpaperService() {
                     renderer.onSurfaceCreated()
 
                     while (true) {
-                        var dt = 0.033f
+                        var dt = 0.016f
                         var s = WallpaperSettings()
                         var p = 0.5f
                         var rw = -1
@@ -253,7 +254,9 @@ class AetherisWallpaperService : WallpaperService() {
                 val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
                 eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
                 eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, holder.surface, intArrayOf(EGL14.EGL_NONE), 0)
-                return EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false
+                EGL14.eglSwapInterval(eglDisplay, 1)
+                return true
             }
 
             private fun releaseEgl() {

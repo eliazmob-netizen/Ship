@@ -7,7 +7,6 @@ import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -88,7 +87,6 @@ object SolarCalculator {
         }
         val positive = (hash and 0x7FFFFFFFL).toInt()
         val palette = SUNSET_STYLES[positive % SUNSET_STYLES.size]
-        // Sunset solar hour between 17.55 and 18.65 for rich horizon gold/crimson variety
         val frac = ((positive ushr 8) % 1000) / 1000f
         val sunsetHour = 17.55f + frac * 1.1f
         return palette to sunsetHour
@@ -114,9 +112,34 @@ object SolarCalculator {
         val targetNdcY = horizonNdcY + (topNdcY - horizonNdcY) * (2f / 3f)
         val rectOffsetDeg = Math.toDegrees(atan((targetNdcY * tanHalfFov).toDouble())).toFloat()
         val rawDeg = cameraPitchDeg + rectOffsetDeg
-        // Slight compensation for wide-angle cloud bending
         val bendComp = (lensEffect * lensBend) * 1.8f
-        return (rawDeg + bendComp).coerceIn(10.0f, 38.0f)
+        return (rawDeg + bendComp).coerceIn(12.0f, 34.0f)
+    }
+
+    /**
+     * Fast CPU calculation of zenith sky ambient irradiance passed as uSkyTopAmb,
+     * saving an expensive overhead atmosphere raymarch per pixel in cloud_raymarch.frag.
+     */
+    fun computeApproxZenithAmbient(solar: SolarState, palette: SunsetPalette): Vec3 {
+        val sunElevScale = smoothstep(-2f, 25f, solar.elevationDeg)
+        val dayZenith = Vec3(
+            0.95f + 0.40f * sunElevScale,
+            2.10f + 0.65f * sunElevScale,
+            4.55f + 1.05f * sunElevScale
+        )
+        val sunsetZenith = Vec3(
+            palette.zenith.x * 5.2f + palette.secondary.x * 0.45f,
+            palette.zenith.y * 5.2f + palette.secondary.y * 0.45f,
+            palette.zenith.z * 6.5f + palette.secondary.z * 0.55f
+        )
+        val nightZenith = Vec3(0.024f, 0.055f, 0.148f)
+
+        val sw = solar.sunsetWeight
+        val nw = solar.nightWeight
+        val rx = (dayZenith.x * (1f - sw) + sunsetZenith.x * sw) * (1f - nw) + nightZenith.x * nw
+        val ry = (dayZenith.y * (1f - sw) + sunsetZenith.y * sw) * (1f - nw) + nightZenith.y * nw
+        val rz = (dayZenith.z * (1f - sw) + sunsetZenith.z * sw) * (1f - nw) + nightZenith.z * nw
+        return Vec3(rx, ry, rz)
     }
 
     fun computeSolarState(hour: Float, fixedElevationDeg: Float? = null): SolarState {
@@ -124,7 +147,6 @@ object SolarCalculator {
         val declRad = Math.toRadians(23.44 * sin((2.0 * PI * (day - 81)) / 365.0)).toFloat()
         val latRad = Math.toRadians(36.0).toFloat()
 
-        // Solar hour angle: noon (12.0) = 0 rad, sunrise ~ 6.0, sunset ~ 18.0
         val hourAngle = ((hour - 12.0f) / 12.0f) * PI.toFloat()
 
         val sinEl = if (fixedElevationDeg != null) {
@@ -136,10 +158,8 @@ object SolarCalculator {
         val elRad = asin(sinEl)
         val elDeg = Math.toDegrees(elRad.toDouble()).toFloat()
 
-        // Keep sun predominantly in front of the forward (-Z / +Z camera look) hemisphere
-        // Camera flies towards +Z in world space, looking slightly toward +Z with slight azimuth sweep
         val azRad = if (fixedElevationDeg != null) {
-            0.18f // Gently off-center right for dramatic reflection
+            0.18f
         } else {
             sin(hourAngle) * 0.92f
         }
@@ -151,7 +171,6 @@ object SolarCalculator {
             cos(azRad) * cosEl
         ).normalized()
 
-        // Moon orbits opposite with gentle inclination so night skies shine
         val moonEl = (-sinEl * 0.85f + 0.34f).coerceIn(-0.4f, 0.75f)
         val moonCos = sqrt(max(1f - moonEl * moonEl, 0f))
         val moonAz = azRad + 0.25f

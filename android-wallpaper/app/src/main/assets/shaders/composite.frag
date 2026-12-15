@@ -41,25 +41,25 @@ vec3 agxToneMap(vec3 val) {
     val = agxMatInv * val;
 
     float luma = dot(val, vec3(0.2126, 0.7152, 0.0722));
-    val = pow(max(val, vec3(0.0)), vec3(1.12));
-    val = mix(vec3(luma), val, 1.08);
+    val = pow(max(val, vec3(0.0)), vec3(1.10));
+    val = mix(vec3(luma), val, 1.09);
     return clamp(val, 0.0, 1.0);
 }
 
 void main() {
     vec3 hdr = texture(uSceneTex, vUv).rgb;
 
-    // 4-tap lightweight solar bloom
-    vec3 b0 = max(texture(uSceneTex, clamp(vUv + vec2(uTexelSize.x * 2.5, 0.0), 0.001, 0.999)).rgb - 3.2, 0.0);
-    vec3 b1 = max(texture(uSceneTex, clamp(vUv - vec2(uTexelSize.x * 2.5, 0.0), 0.001, 0.999)).rgb - 3.2, 0.0);
-    vec3 b2 = max(texture(uSceneTex, clamp(vUv + vec2(0.0, uTexelSize.y * 2.5), 0.001, 0.999)).rgb - 3.2, 0.0);
-    vec3 b3 = max(texture(uSceneTex, clamp(vUv - vec2(0.0, uTexelSize.y * 2.5), 0.001, 0.999)).rgb - 3.2, 0.0);
+    // 4-tap lightweight solar & sunlit cloud-rim bloom
+    vec3 b0 = max(texture(uSceneTex, clamp(vUv + vec2(uTexelSize.x * 2.5, 0.0), 0.001, 0.999)).rgb - 3.0, 0.0);
+    vec3 b1 = max(texture(uSceneTex, clamp(vUv - vec2(uTexelSize.x * 2.5, 0.0), 0.001, 0.999)).rgb - 3.0, 0.0);
+    vec3 b2 = max(texture(uSceneTex, clamp(vUv + vec2(0.0, uTexelSize.y * 2.5), 0.001, 0.999)).rgb - 3.0, 0.0);
+    vec3 b3 = max(texture(uSceneTex, clamp(vUv - vec2(0.0, uTexelSize.y * 2.5), 0.001, 0.999)).rgb - 3.0, 0.0);
     vec3 bloom = (b0 + b1 + b2 + b3) * 0.25;
     hdr += (bloom / (1.0 + bloom * 0.25)) * 0.22;
 
     vec3 srgb = agxToneMap(hdr * uExposure);
     vec2 d = vUv - 0.5;
-    srgb *= 1.0 - dot(d, d) * 0.12;
+    srgb *= 1.0 - dot(d, d) * 0.10;
     float dither = texture(uBlueNoise, gl_FragCoord.xy / 64.0).r - 0.5;
     srgb += dither * (1.2 / 255.0);
     fragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
