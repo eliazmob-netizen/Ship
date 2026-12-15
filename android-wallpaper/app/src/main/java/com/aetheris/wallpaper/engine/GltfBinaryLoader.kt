@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
@@ -20,6 +21,18 @@ import kotlin.math.sqrt
  * so user-imported .glb ships sail smoothly atop the CarrierCloud.
  */
 object GltfBinaryLoader {
+
+    private class RawPrim(
+        val positions: FloatArray,
+        val normals: FloatArray,
+        val uvs: FloatArray,
+        val indices: IntArray,
+        val matName: String,
+        val baseColor: Vec3,
+        val roughness: Float,
+        val metalness: Float,
+        val texId: Int
+    )
 
     fun loadFromUri(context: Context, uriString: String): ShipModel? {
         return try {
@@ -63,18 +76,6 @@ object GltfBinaryLoader {
         val materials = root.optJSONArray("materials")
         val textures = root.optJSONArray("textures")
         val images = root.optJSONArray("images")
-
-        data class RawPrim(
-            val positions: FloatArray,
-            val normals: FloatArray,
-            val uvs: FloatArray,
-            val indices: IntArray,
-            val matName: String,
-            val baseColor: Vec3,
-            val roughness: Float,
-            val metalness: Float,
-            val texId: Int
-        )
 
         val collected = ArrayList<RawPrim>()
         var minX = Float.POSITIVE_INFINITY; var maxX = Float.NEGATIVE_INFINITY
@@ -178,7 +179,7 @@ object GltfBinaryLoader {
                 val matIdx = prim.optInt("material", -1)
                 if (matIdx >= 0 && materials != null && matIdx < materials.length()) {
                     val mObj = materials.getJSONObject(matIdx)
-                    matName = mObj.optString("name", "").lowercase()
+                    matName = mObj.optString("name", "").lowercase(Locale.ROOT)
                     val pbr = mObj.optJSONObject("pbrMetallicRoughness")
                     if (pbr != null) {
                         val cf = pbr.optJSONArray("baseColorFactor")
@@ -246,7 +247,6 @@ object GltfBinaryLoader {
             }
 
             val boxH = pMaxY - pMinY
-            val boxW = max(pMaxX - pMinX, pMaxZ - pMinZ)
             val isElevated = pMinY > 2.0f && boxH > 3.0f
             val isThinSheet = min(pMaxX - pMinX, pMaxZ - pMinZ) < max(boxH, 1f) * 0.48f
             val brightness = (prim.baseColor.x + prim.baseColor.y + prim.baseColor.z) / 3f

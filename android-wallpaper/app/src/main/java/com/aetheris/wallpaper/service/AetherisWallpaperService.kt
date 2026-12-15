@@ -22,6 +22,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Native OpenGL ES 3.0 Live Wallpaper Service (zero WebView overhead).
@@ -136,7 +138,8 @@ class AetherisWallpaperService : WallpaperService() {
         }
 
         private inner class RenderThread(private val holder: SurfaceHolder) : Thread("Aetheris-GL") {
-            private val lock = Object()
+            private val lock = ReentrantLock()
+            private val wakeCondition = lock.newCondition()
             private var running = true
             private var drawPending = false
             private var pendingDt = 0.033f
@@ -155,29 +158,29 @@ class AetherisWallpaperService : WallpaperService() {
                 renderer.getTargetFrameIntervalNs(s)
 
             fun resize(w: Int, h: Int, s: WallpaperSettings) {
-                synchronized(lock) {
+                lock.withLock {
                     pendingResizeW = w
                     pendingResizeH = h
                     pendingSettings = s
                     drawPending = true
-                    lock.notifyAll()
+                    wakeCondition.signalAll()
                 }
             }
 
             fun requestDraw(dt: Float, s: WallpaperSettings, parallax: Float) {
-                synchronized(lock) {
+                lock.withLock {
                     pendingDt = dt
                     pendingSettings = s
                     pendingParallax = parallax
                     drawPending = true
-                    lock.notifyAll()
+                    wakeCondition.signalAll()
                 }
             }
 
             fun shutdown() {
-                synchronized(lock) {
+                lock.withLock {
                     running = false
-                    lock.notifyAll()
+                    wakeCondition.signalAll()
                 }
                 runCatching { join(1200) }
             }
@@ -191,26 +194,32 @@ class AetherisWallpaperService : WallpaperService() {
                     renderer.onSurfaceCreated()
 
                     while (true) {
-                        var dt: Float
-                        var s: WallpaperSettings
-                        var p: Float
-                        var rw: Int
-                        var rh: Int
+                        var dt = 0.033f
+                        var s = WallpaperSettings()
+                        var p = 0.5f
+                        var rw = -1
+                        var rh = -1
+                        var shouldStop = false
 
-                        synchronized(lock) {
+                        lock.withLock {
                             while (running && !drawPending && pendingResizeW <= 0) {
-                                lock.wait()
+                                wakeCondition.await()
                             }
-                            if (!running) break
-                            dt = pendingDt
-                            s = pendingSettings
-                            p = pendingParallax
-                            rw = pendingResizeW
-                            rh = pendingResizeH
-                            pendingResizeW = -1
-                            pendingResizeH = -1
-                            drawPending = false
+                            if (!running) {
+                                shouldStop = true
+                            } else {
+                                dt = pendingDt
+                                s = pendingSettings
+                                p = pendingParallax
+                                rw = pendingResizeW
+                                rh = pendingResizeH
+                                pendingResizeW = -1
+                                pendingResizeH = -1
+                                drawPending = false
+                            }
                         }
+
+                        if (shouldStop) break
 
                         if (rw > 0 && rh > 0) {
                             renderer.onSurfaceChanged(rw, rh, s)

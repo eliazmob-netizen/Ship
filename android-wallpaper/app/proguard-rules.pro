@@ -1,3 +1,4 @@
 -keepattributes *Annotation*
 -keep class com.aetheris.wallpaper.service.** { *; }
 -keep class com.aetheris.wallpaper.engine.** { *; }
+-keep class com.aetheris.wallpaper.data.** { *; }

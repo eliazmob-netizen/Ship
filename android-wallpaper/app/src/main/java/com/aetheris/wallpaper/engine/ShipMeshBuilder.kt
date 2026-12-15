@@ -55,6 +55,17 @@ class ShipModel(
 
 object ShipMeshBuilder {
 
+    private data class CloudPuff(
+        val cx: Float,
+        val cy: Float,
+        val cz: Float,
+        val rx: Float,
+        val ry: Float,
+        val rz: Float,
+        val seed: Float,
+        val alpha: Float
+    )
+
     // Vertex layout for ship.vert: pos(3), normal(3), uv(2), sailData(2) => 10 floats = 40 bytes
     private class MeshAccum(
         val partKind: Int,
@@ -409,9 +420,7 @@ object ShipMeshBuilder {
      * Matches carrier_cloud.vert attributes: pos(3), normal(3), puffCenter(3), puffSeed(1), puffAlpha(1) => 11 floats.
      */
     fun buildCarrierCloud(scaleWidth: Float = 1.0f): CarrierCloudMesh {
-        data class Puff(val cx: Float, val cy: Float, val cz: Float, val rx: Float, val ry: Float, val rz: Float, val seed: Float, val alpha: Float)
-
-        val puffs = ArrayList<Puff>()
+        val puffs = ArrayList<CloudPuff>()
         // Core cradle under hull
         for (i in 0..22) {
             val t = i / 22f
@@ -419,10 +428,10 @@ object ShipMeshBuilder {
             val wave = sin(t * 9.5f) * 3.8f
             val spread = (1.0f - t * 0.15f) * scaleWidth
             val cy = -7.6f - t * 2.2f - cos(t * 5f) * 1.1f
-            puffs.add(Puff(wave * 0.55f, cy, z, 9.2f * spread, 4.6f, 7.4f, i * 1.37f, (0.78f - t * 0.25f).coerceIn(0.28f, 0.85f)))
+            puffs.add(CloudPuff(wave * 0.55f, cy, z, 9.2f * spread, 4.6f, 7.4f, i * 1.37f, (0.78f - t * 0.25f).coerceIn(0.28f, 0.85f)))
             if (i % 2 == 0) {
-                puffs.add(Puff(-8.8f * spread + wave * 0.4f, cy - 0.8f, z - 1.2f, 7.6f * spread, 4.1f, 6.8f, i * 2.13f + 0.5f, 0.56f))
-                puffs.add(Puff(8.8f * spread - wave * 0.4f, cy - 0.8f, z - 1.2f, 7.6f * spread, 4.1f, 6.8f, i * 2.71f + 1.1f, 0.56f))
+                puffs.add(CloudPuff(-8.8f * spread + wave * 0.4f, cy - 0.8f, z - 1.2f, 7.6f * spread, 4.1f, 6.8f, i * 2.13f + 0.5f, 0.56f))
+                puffs.add(CloudPuff(8.8f * spread - wave * 0.4f, cy - 0.8f, z - 1.2f, 7.6f * spread, 4.1f, 6.8f, i * 2.71f + 1.1f, 0.56f))
             }
         }
 
