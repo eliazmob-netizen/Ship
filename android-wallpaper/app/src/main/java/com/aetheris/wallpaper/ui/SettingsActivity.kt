@@ -30,10 +30,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -214,7 +214,7 @@ private fun AetherisSettingsScreen(
                     )
                     Text(
                         text = "${profile.effectiveQuality.titleRu} · ${profile.targetFps} FPS" +
-                            if (profile.powerSaveActive) " · Энергосбережение" else "",
+                            (if (profile.powerSaveActive) " · Энергосбережение" else ""),
                         fontSize = 11.sp,
                         color = Color(0xFFFBBF24)
                     )
@@ -299,7 +299,7 @@ private fun AetherisSettingsScreen(
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Color(0xFF334155))
                 ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = Color(0xFFF59E0B))
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF59E0B))
                     Spacer(Modifier.width(8.dp))
                     Text("Загрузить свою модель (.GLB)", color = Color.White, fontSize = 13.sp)
                 }
@@ -434,7 +434,7 @@ private fun AetherisSettingsScreen(
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
             ) {
-                Icon(Icons.Default.Wallpaper, contentDescription = null, tint = Color(0xFF0A0D14))
+                Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF0A0D14))
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "Установить как живые обои",
