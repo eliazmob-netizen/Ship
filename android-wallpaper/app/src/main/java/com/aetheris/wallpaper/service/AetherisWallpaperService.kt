@@ -24,10 +24,12 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.abs
 
 /**
  * Native OpenGL ES 3.0 Live Wallpaper Service (zero WebView overhead).
- * Strictly halts the render loop when the wallpaper is hidden or screen is off.
+ * Strictly halts the render loop when hidden, yields GPU headroom during active launcher
+ * home-screen swipes so app icons scroll at full 60/90/120Hz, and runs zero Binder IPC per frame.
  */
 class AetherisWallpaperService : WallpaperService() {
 
@@ -53,6 +55,9 @@ class AetherisWallpaperService : WallpaperService() {
 
         @Volatile
         private var launcherParallax = 0.5f
+
+        @Volatile
+        private var lastSwipeNs = 0L
 
         private var lastRenderNs = 0L
 
@@ -98,16 +103,21 @@ class AetherisWallpaperService : WallpaperService() {
             xPixelOffset: Int,
             yPixelOffset: Int
         ) {
-            launcherParallax = xOffset.coerceIn(0f, 1f)
+            val next = xOffset.coerceIn(0f, 1f)
+            if (abs(next - launcherParallax) > 0.0008f) {
+                lastSwipeNs = System.nanoTime()
+            }
+            launcherParallax = next
         }
 
         override fun doFrame(frameTimeNanos: Long) {
             if (!visible) return
             val thread = renderThread ?: return
             val settings = settingsRef.get()
-            val minIntervalNs = thread.getFrameIntervalNs(settings)
+            val isLauncherSwiping = (frameTimeNanos - lastSwipeNs) < 420_000_000L
+            val minIntervalNs = thread.getFrameIntervalNs(settings, isLauncherSwiping)
 
-            // 2.5ms tolerance prevents 60Hz/120Hz Choreographer jitter from dropping alternating frames
+            // 2.5ms tolerance aligns cleanly to display VSync divisors without double-drop cadence jitter
             if (lastRenderNs == 0L || (frameTimeNanos - lastRenderNs) >= (minIntervalNs - 2_500_000L).coerceAtLeast(0L)) {
                 val dt = if (lastRenderNs == 0L) 0.016f else ((frameTimeNanos - lastRenderNs) / 1e9f)
                 lastRenderNs = frameTimeNanos
@@ -155,8 +165,8 @@ class AetherisWallpaperService : WallpaperService() {
             private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
             private val renderer = AetherisGlRenderer(applicationContext, governor)
 
-            fun getFrameIntervalNs(s: WallpaperSettings): Long =
-                renderer.getTargetFrameIntervalNs(s)
+            fun getFrameIntervalNs(s: WallpaperSettings, isLauncherSwiping: Boolean): Long =
+                renderer.getTargetFrameIntervalNs(s, isLauncherSwiping)
 
             fun resize(w: Int, h: Int, s: WallpaperSettings) {
                 lock.withLock {
@@ -255,7 +265,8 @@ class AetherisWallpaperService : WallpaperService() {
                 eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
                 eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, holder.surface, intArrayOf(EGL14.EGL_NONE), 0)
                 if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false
-                EGL14.eglSwapInterval(eglDisplay, 1)
+                // Choreographer paces VSync; swapInterval=0 prevents double-VSync stalls while Launcher is compositing
+                EGL14.eglSwapInterval(eglDisplay, 0)
                 return true
             }
 

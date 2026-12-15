@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Debug & Release APKs
+    name: Build Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -48,8 +48,6 @@ jobs:
               "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
             fi
           fi
-          ls -la "$SDK_DIR/platforms" || true
-          ls -la "$SDK_DIR/build-tools" || true
 
       - name: Setup Gradle 8.9 & Cache
         uses: gradle/actions/setup-gradle@v5
@@ -66,57 +64,69 @@ jobs:
           fi
           gradle --version
 
-      - name: Build Debug APK
-        working-directory: android-wallpaper
-        run: gradle assembleDebug --no-daemon --console=plain
+      - name: Determine APK Version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER_NAME="${GITHUB_REF#refs/tags/v}"
+          else
+            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "name=${VER_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Release APK
+      - name: Build Single Release APK
         working-directory: android-wallpaper
-        run: gradle assembleRelease --no-daemon --console=plain
+        run: |
+          gradle assembleRelease \
+            -PversionCode="${{ steps.ver.outputs.code }}" \
+            -PversionName="${{ steps.ver.outputs.name }}" \
+            --no-daemon --console=plain
 
-      - name: Sign Release APK (if keystore secret provided)
+      - name: Prepare & Sign Single APK (aetheris-wallpaper.apk)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
-            echo "Keystore secrets not configured; keeping debug-signed Release APK."
-            exit 0
-          fi
-          echo "$KEYSTORE_B64" | base64 -d > release.keystore
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          mkdir -p android-wallpaper/dist
           APK_IN="android-wallpaper/app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="android-wallpaper/app/build/outputs/apk/release/aetheris-wallpaper-release-signed.apk"
-          "$APKSIGNER" sign \
-            --ks release.keystore \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$STORE_PASS" \
-            --key-pass "pass:$KEY_PASS" \
-            --out "$APK_OUT" \
-            "$APK_IN"
-          rm -f release.keystore
+          APK_OUT="android-wallpaper/dist/aetheris-wallpaper.apk"
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aetheris-wallpaper-debug-apk
-          path: android-wallpaper/app/build/outputs/apk/debug/*.apk
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEY_ALIAS:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$STORE_PASS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out "$APK_OUT" \
+              "$APK_IN"
+            rm -f release.keystore
+          else
+            echo "Keystore secrets not configured; using default release APK."
+            cp "$APK_IN" "$APK_OUT"
+          fi
 
-      - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aetheris-wallpaper-release-apk
-          path: android-wallpaper/app/build/outputs/apk/release/*.apk
-
-      - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish Direct APK to GitHub Releases (No ZIP)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v3
         with:
-          files: |
-            android-wallpaper/app/build/outputs/apk/debug/*.apk
-            android-wallpaper/app/build/outputs/apk/release/*.apk
-          generate_release_notes: true
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: Aetheris v${{ steps.ver.outputs.name }}
+          body: |
+            Готовый файл для установки на Android (без ZIP-архива): скачайте `aetheris-wallpaper.apk` ниже и откройте на телефоне.
+            Сборка #${{ github.run_number }} · Версия ${{ steps.ver.outputs.name }} (versionCode ${{ steps.ver.outputs.code }}).
+          files: android-wallpaper/dist/aetheris-wallpaper.apk
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload PR Check Artifact
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetheris-wallpaper-apk
+          path: android-wallpaper/dist/aetheris-wallpaper.apk

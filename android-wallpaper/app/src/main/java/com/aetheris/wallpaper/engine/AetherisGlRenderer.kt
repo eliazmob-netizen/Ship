@@ -15,6 +15,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 class AetherisGlRenderer(
@@ -230,10 +231,11 @@ class AetherisGlRenderer(
         allocateRenderTargets(profile)
     }
 
-    fun getTargetFrameIntervalNs(settings: WallpaperSettings): Long {
+    fun getTargetFrameIntervalNs(settings: WallpaperSettings, isLauncherSwiping: Boolean = false): Long {
         val profile = governor.resolve(settings.shipQuality)
         lastProfile = profile
-        return 1_000_000_000L / profile.targetFps.coerceIn(15, 60)
+        val fps = if (isLauncherSwiping) minOf(profile.targetFps, profile.swipeYieldFps) else profile.targetFps
+        return 1_000_000_000L / fps.coerceIn(15, 60)
     }
 
     private fun damp(current: Float, target: Float, lambda: Float, dt: Float): Float {
@@ -265,6 +267,7 @@ class AetherisGlRenderer(
 
     fun renderFrame(dtSec: Float, settings: WallpaperSettings, targetParallax: Float) {
         if (!initialized) return
+        val workStartNs = System.nanoTime()
 
         val profile = governor.resolve(settings.shipQuality)
         lastProfile = profile
@@ -616,6 +619,9 @@ class AetherisGlRenderer(
         GLES30.glUniform2f(uCompTexelSize, 1f / sceneW, 1f / sceneH)
         GLES30.glUniform1f(uCompExposure, solar.autoExposure * settings.exposure)
         drawFullscreenQuad()
+
+        val workMs = (System.nanoTime() - workStartNs) / 1_000_000f
+        governor.reportFrameWorkMs(workMs)
     }
 
     fun release() {
@@ -656,8 +662,16 @@ class AetherisGlRenderer(
         deleteRenderTargets()
         currentCloudScale = profile.cloudScale
         currentShipScale = profile.shipScale
-        cloudW = (screenW * profile.cloudScale).toInt().coerceAtLeast(160)
-        cloudH = (screenH * profile.cloudScale).toInt().coerceAtLeast(160)
+        var cw = (screenW * profile.cloudScale).toInt().coerceAtLeast(160)
+        var ch = (screenH * profile.cloudScale).toInt().coerceAtLeast(160)
+        val px = cw.toLong() * ch.toLong()
+        if (px > profile.maxCloudPixels) {
+            val scaleAdj = sqrt(profile.maxCloudPixels.toDouble() / px.toDouble()).toFloat()
+            cw = (cw * scaleAdj).toInt().coerceAtLeast(160)
+            ch = (ch * scaleAdj).toInt().coerceAtLeast(160)
+        }
+        cloudW = cw
+        cloudH = ch
         sceneW = (screenW * profile.shipScale).toInt().coerceAtLeast(360)
         sceneH = (screenH * profile.shipScale).toInt().coerceAtLeast(360)
 

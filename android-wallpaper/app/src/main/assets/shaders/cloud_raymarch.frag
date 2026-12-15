@@ -662,9 +662,6 @@ void main() {
     if (hitEarthCloud.x > 0.0) tEnd = min(tEnd, hitEarthCloud.x);
     tEnd = min(tEnd, 84000.0);
 
-    vec3 dummyTrans;
-    vec3 skyHorizAmb = computeSkyOnly(ro, normalize(vec3(rdCloud.x, 0.12, rdCloud.z)), sunDir, uSunIntensity, dummyTrans);
-
     vec3 accumLight = vec3(0.0);
     float transmittance = 1.0;
     float weightedDist = 0.0;
@@ -673,7 +670,13 @@ void main() {
 
     mediump float blue = texture(uBlueNoise, gl_FragCoord.xy / 64.0).r;
 
+    vec3 skyHorizAmb = vec3(0.0);
+    bool horizAmbComputed = false;
+
     if (tEnd > tStart + 1.0) {
+        vec3 dummyTrans;
+        skyHorizAmb = computeSkyOnly(ro, normalize(vec3(rdCloud.x, 0.12, rdCloud.z)), sunDir, uSunIntensity, dummyTrans);
+        horizAmbComputed = true;
         float stepScale = 64.0 / max(float(uMaxSteps), 24.0);
         float t = tStart + 36.0 * stepScale * blue;
         int maxIter = clamp(uMaxSteps + 18, 28, 72);
@@ -727,6 +730,10 @@ void main() {
 
     vec3 bgColor = skyColor;
     if (hitEarthBg.x > 0.0 && transmittance > 0.02) {
+        if (!horizAmbComputed) {
+            vec3 dummyTrans;
+            skyHorizAmb = computeSkyOnly(ro, normalize(vec3(rdCloud.x, 0.12, rdCloud.z)), sunDir, uSunIntensity, dummyTrans);
+        }
         bgColor = shadeOceanFast(ro, rdRect, hitEarthBg.x, sunDir, uSunIntensity, skyHorizAmb);
     }
 

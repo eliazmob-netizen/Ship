@@ -695,7 +695,7 @@ private fun AetherisSettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "GPU: ${profile.gpuName} · RAM: ${String.format(Locale.US, "%.1f", profile.totalRamGb)} ГБ",
+                        text = "${profile.socName} · ${profile.gpuName} · ${profile.displayRefreshHz} Hz · ${profile.batteryPct}% · RAM ${String.format(Locale.US, "%.1f", profile.totalRamGb)} ГБ",
                         fontSize = 11.sp,
                         color = Color(0xFF64748B)
                     )
