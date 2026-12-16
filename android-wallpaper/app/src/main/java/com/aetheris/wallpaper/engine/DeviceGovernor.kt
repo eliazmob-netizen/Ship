@@ -21,7 +21,9 @@ data class ResolvedDeviceProfile(
     val cloudScale: Float,
     val maxCloudPixels: Int,
     val raymarchSteps: Int,
+    val swipeRaymarchSteps: Int,
     val shipScale: Float,
+    val maxScenePixels: Int,
     val lanternCount: Int,
     val cloudQualityFloat: Float,
     val gpuName: String,
@@ -114,12 +116,12 @@ class DeviceGovernor(private val context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTrimChangeMs < 3500L) return
 
-        // Keep GPU frame time safely under ~9.5ms so the launcher keeps full 60/90/120Hz responsiveness
-        if (emaFrameMs > 10.5f && dynamicLoadTrim < 2) {
+        // Keep GPU frame time safely under ~7.5ms so 120Hz launchers (MagicOS / One UI) never stall
+        if (emaFrameMs > 7.8f && dynamicLoadTrim < 2) {
             dynamicLoadTrim++
             lastTrimChangeMs = now
             cachedProfile = null
-        } else if (emaFrameMs < 5.2f && dynamicLoadTrim > 0) {
+        } else if (emaFrameMs < 4.2f && dynamicLoadTrim > 0) {
             dynamicLoadTrim--
             lastTrimChangeMs = now
             cachedProfile = null
@@ -218,11 +220,13 @@ class DeviceGovernor(private val context: Context) {
             ShipQuality.LOW -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.LOW,
                 targetFps = lowAutoFps,
-                swipeYieldFps = 20,
-                cloudScale = 0.27f,
-                maxCloudPixels = 125_000,
-                raymarchSteps = 24,
-                shipScale = 0.70f,
+                swipeYieldFps = 15,
+                cloudScale = 0.25f,
+                maxCloudPixels = 90_000,
+                raymarchSteps = 22,
+                swipeRaymarchSteps = 16,
+                shipScale = 0.64f,
+                maxScenePixels = 550_000,
                 lanternCount = 0,
                 cloudQualityFloat = 0f,
                 gpuName = cachedRenderer,
@@ -238,11 +242,13 @@ class DeviceGovernor(private val context: Context) {
             ShipQuality.MEDIUM -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.MEDIUM,
                 targetFps = medAutoFps,
-                swipeYieldFps = 24,
-                cloudScale = (0.33f * trimMult).coerceAtLeast(0.28f),
-                maxCloudPixels = (175_000 * trimMult).roundToInt(),
-                raymarchSteps = (30 * trimMult).roundToInt().coerceAtLeast(24),
-                shipScale = 0.80f,
+                swipeYieldFps = 20,
+                cloudScale = (0.30f * trimMult).coerceAtLeast(0.25f),
+                maxCloudPixels = (120_000 * trimMult).roundToInt(),
+                raymarchSteps = (26 * trimMult).roundToInt().coerceAtLeast(20),
+                swipeRaymarchSteps = 18,
+                shipScale = 0.74f,
+                maxScenePixels = 850_000,
                 lanternCount = 1,
                 cloudQualityFloat = 1f,
                 gpuName = cachedRenderer,
@@ -257,12 +263,14 @@ class DeviceGovernor(private val context: Context) {
             )
             ShipQuality.HIGH, ShipQuality.AUTO -> ResolvedDeviceProfile(
                 effectiveQuality = ShipQuality.HIGH,
-                targetFps = if (requestedQuality == ShipQuality.HIGH) (if (hz >= 85) 60 else 60) else highAutoFps,
-                swipeYieldFps = 30,
-                cloudScale = (0.37f * trimMult).coerceAtLeast(0.30f),
-                maxCloudPixels = (225_000 * trimMult).roundToInt(),
-                raymarchSteps = (38 * trimMult).roundToInt().coerceAtLeast(28),
-                shipScale = 0.88f,
+                targetFps = if (requestedQuality == ShipQuality.HIGH) 60 else highAutoFps,
+                swipeYieldFps = 20,
+                cloudScale = (0.34f * trimMult).coerceAtLeast(0.28f),
+                maxCloudPixels = (155_000 * trimMult).roundToInt(),
+                raymarchSteps = (30 * trimMult).roundToInt().coerceAtLeast(24),
+                swipeRaymarchSteps = 20,
+                shipScale = 0.80f,
+                maxScenePixels = 1_150_000,
                 lanternCount = 2,
                 cloudQualityFloat = 2f,
                 gpuName = cachedRenderer,

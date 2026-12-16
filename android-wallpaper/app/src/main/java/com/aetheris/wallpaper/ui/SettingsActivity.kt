@@ -95,6 +95,7 @@ import com.aetheris.wallpaper.data.SettingsRepository
 import com.aetheris.wallpaper.data.ShipPreset
 import com.aetheris.wallpaper.data.ShipQuality
 import com.aetheris.wallpaper.data.SunsetStyle
+import com.aetheris.wallpaper.data.WallpaperScrollMode
 import com.aetheris.wallpaper.data.WallpaperSettings
 import com.aetheris.wallpaper.engine.AetherisGlRenderer
 import com.aetheris.wallpaper.engine.DeviceGovernor
@@ -184,6 +185,18 @@ private fun AetherisSettingsScreen(
     val profile = remember(settings.shipQuality) { governor.resolve(settings.shipQuality) }
     var showAbout by remember { mutableStateOf(false) }
     var fullScreenPreviewOpen by remember { mutableStateOf(false) }
+    var previewDesktopIndex by remember { mutableStateOf<Int?>(null) }
+
+    val pages = settings.screenCount.coerceIn(2, 9)
+    val clampedHome = settings.homeScreenIndex.coerceIn(1, pages)
+    val activePreviewDesktop = (previewDesktopIndex ?: clampedHome).coerceIn(1, pages)
+    compactParallaxRef.set(
+        if (settings.scrollMode == WallpaperScrollMode.PANORAMA) {
+            (activePreviewDesktop - 1).toFloat() / (pages - 1).toFloat()
+        } else {
+            0.5f
+        }
+    )
 
     val updateSettings: ((WallpaperSettings) -> WallpaperSettings) -> Unit = { transform ->
         scope.launch { repository.update(transform) }
@@ -539,6 +552,27 @@ private fun AetherisSettingsScreen(
                         onValueChange = { v -> updateSettings { it.copy(flightSpeed = v) } }
                     )
                     SettingSlider(
+                        label = "Масштаб сцены (облака + корабль)",
+                        value = settings.sceneZoomScale,
+                        valueText = "${String.format(Locale.US, "%.2f", settings.sceneZoomScale)}×",
+                        range = 0.50f..1.50f,
+                        onValueChange = { v -> updateSettings { it.copy(sceneZoomScale = v) } }
+                    )
+                    SettingSlider(
+                        label = "Высота кадра (облака + корабль)",
+                        value = settings.sceneVerticalOffset,
+                        valueText = run {
+                            val pct = (settings.sceneVerticalOffset * 100f).roundToInt()
+                            when {
+                                pct > 0 -> "+$pct% (выше)"
+                                pct < 0 -> "$pct% (ниже)"
+                                else -> "0% (центр)"
+                            }
+                        },
+                        range = -1.0f..1.0f,
+                        onValueChange = { v -> updateSettings { it.copy(sceneVerticalOffset = v) } }
+                    )
+                    SettingSlider(
                         label = "Наклон камеры",
                         value = settings.cameraPitchDeg,
                         valueText = "${String.format(Locale.US, "%.1f", settings.cameraPitchDeg)}°",
@@ -559,13 +593,127 @@ private fun AetherisSettingsScreen(
                         range = -1f..1f,
                         onValueChange = { v -> updateSettings { it.copy(lensBend = v) } }
                     )
-                    SettingSlider(
-                        label = "Параллакс рабочего стола",
-                        value = settings.parallaxStrength,
-                        valueText = "${(settings.parallaxStrength * 100).roundToInt()}%",
-                        range = 0f..1f,
-                        onValueChange = { v -> updateSettings { it.copy(parallaxStrength = v) } }
-                    )
+                }
+
+                // 3b. Multi-Desktop Panorama & Specific Desktop Frame Binding
+                SectionCard(title = "Рабочие столы (несколько экранов)") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WallpaperScrollMode.entries.forEach { mode ->
+                            SelectorTile(
+                                label = mode.titleRu,
+                                selected = settings.scrollMode == mode,
+                                onClick = { updateSettings { it.copy(scrollMode = mode) } }
+                            )
+                        }
+                    }
+
+                    if (settings.scrollMode == WallpaperScrollMode.PANORAMA) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("Сколько всего рабочих столов", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            for (count in 2..7) {
+                                SelectorTile(
+                                    label = "$count",
+                                    selected = pages == count,
+                                    onClick = {
+                                        previewDesktopIndex = null
+                                        updateSettings { cur ->
+                                            cur.copy(
+                                                screenCount = count,
+                                                homeScreenIndex = cur.homeScreenIndex.coerceIn(1, count)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                            if (settings.detectedScreenCount >= 2 && settings.detectedScreenCount != pages) {
+                                SelectorTile(
+                                    label = "Оболочка: ${settings.detectedScreenCount}",
+                                    selected = false,
+                                    onClick = {
+                                        val d = settings.detectedScreenCount.coerceIn(2, 9)
+                                        previewDesktopIndex = null
+                                        updateSettings { cur ->
+                                            cur.copy(
+                                                screenCount = d,
+                                                homeScreenIndex = cur.homeScreenIndex.coerceIn(1, d)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Text("Привязать главный кадр к столу №", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            for (idx in 1..pages) {
+                                SelectorTile(
+                                    label = if (idx == clampedHome) "$idx (основной)" else "$idx",
+                                    selected = idx == clampedHome,
+                                    onClick = {
+                                        previewDesktopIndex = null
+                                        updateSettings { it.copy(homeScreenIndex = idx) }
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Text("Проверить вид на рабочем столе", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val homeFrac = (clampedHome - 1).toFloat() / (pages - 1).toFloat()
+                            val signedSpan = if (settings.scrollReverse) -settings.scrollSpanDeg else settings.scrollSpanDeg
+                            for (idx in 1..pages) {
+                                val idxFrac = (idx - 1).toFloat() / (pages - 1).toFloat()
+                                val offsetDeg = ((idxFrac - homeFrac) * signedSpan).roundToInt()
+                                val degStr = if (offsetDeg > 0) "+$offsetDeg°" else "$offsetDeg°"
+                                SelectorTile(
+                                    label = if (idx == clampedHome) "$idx центр (0°)" else "$idx ($degStr)",
+                                    selected = activePreviewDesktop == idx,
+                                    onClick = {
+                                        previewDesktopIndex = if (idx == clampedHome) null else idx
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        SettingSlider(
+                            label = "Размах панорамы по столам",
+                            value = settings.scrollSpanDeg,
+                            valueText = "${settings.scrollSpanDeg.roundToInt()}°",
+                            range = 20f..180f,
+                            onValueChange = { v -> updateSettings { it.copy(scrollSpanDeg = v) } }
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Направление перелистывания", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                            SelectorTile(
+                                label = if (settings.scrollReverse) "Обратное" else "Обычное",
+                                selected = settings.scrollReverse,
+                                onClick = { updateSettings { it.copy(scrollReverse = !it.scrollReverse) } }
+                            )
+                        }
+                    }
                 }
 
                 // 4. Ship Selection, Motion, Transform & Quality
@@ -836,8 +984,11 @@ private fun FullScreenWallpaperPreview(
 ) {
     BackHandler(onBack = onDismiss)
 
-    var previewParallax by remember { mutableFloatStateOf(0.5f) }
-    val parallaxRef = remember { AtomicReference(0.5f) }.apply { set(previewParallax) }
+    val pages = settings.screenCount.coerceIn(2, 9)
+    val clampedHome = settings.homeScreenIndex.coerceIn(1, pages)
+    val homeFrac = (clampedHome - 1).toFloat() / (pages - 1).toFloat()
+    var previewParallax by remember(pages, clampedHome) { mutableFloatStateOf(homeFrac) }
+    val parallaxRef = remember { AtomicReference(homeFrac) }.apply { set(previewParallax) }
     var showLauncherMockup by remember { mutableStateOf(true) }
 
     val nowTime = remember { LocalTime.now() }
@@ -927,19 +1078,36 @@ private fun FullScreenWallpaperPreview(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val activePageIdx = (previewParallax * (pages - 1) + 0.5f).toInt().coerceIn(0, pages - 1) + 1
+                    val pageNote = if (settings.scrollMode == WallpaperScrollMode.PANORAMA) {
+                        if (activePageIdx == clampedHome) "Стол $activePageIdx из $pages · Главный кадр" else "Стол $activePageIdx из $pages · Листайте"
+                    } else {
+                        "Фиксированный экран · Проведите влево/вправо"
+                    }
                     Text(
-                        text = "Проведите влево/вправо для параллакса",
+                        text = pageNote,
                         fontSize = 11.sp,
                         color = Color(0xCCFFFFFF)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val activeDot = (previewParallax * 2.99f).toInt().coerceIn(0, 2)
-                        for (i in 0..2) {
+                        for (i in 1..pages) {
+                            val active = i == activePageIdx
                             Box(
                                 modifier = Modifier
-                                    .size(if (i == activeDot) 8.dp else 6.dp)
+                                    .size(if (active) 9.dp else 6.dp)
                                     .clip(CircleShape)
-                                    .background(if (i == activeDot) Color.White else Color(0x66FFFFFF))
+                                    .background(
+                                        when {
+                                            active -> Color(0xFFF59E0B)
+                                            i == clampedHome -> Color(0xBBFFFFFF)
+                                            else -> Color(0x66FFFFFF)
+                                        }
+                                    )
+                                    .clickable {
+                                        val frac = (i - 1).toFloat() / (pages - 1).toFloat()
+                                        previewParallax = frac
+                                        parallaxRef.set(frac)
+                                    }
                             )
                         }
                     }

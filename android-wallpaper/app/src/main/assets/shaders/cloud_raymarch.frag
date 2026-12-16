@@ -615,9 +615,11 @@ void main() {
     float rCloud = length(pCloud);
     vec2 dirCloud = (rCloud > 1e-5) ? (pCloud / rCloud) : vec2(0.0);
 
+    float fovZoom = clamp(uTanHalfFov / 0.56, 0.55, 2.20);
+    float rCloudScaled = rCloud * fovZoom;
     float baseScale = mix(0.72, 0.56, max(bend, 0.0));
     float curveGain = 0.38 + max(bend, 0.0) * 0.44;
-    float thetaTunnel = min(rCloud * mix(0.64, 1.16, lens) * (baseScale + curveGain * smoothstep(0.0, 1.55, rCloud)), 2.28);
+    float thetaTunnel = min(rCloudScaled * mix(0.64, 1.16, lens) * (baseScale + curveGain * smoothstep(0.0, 1.55, rCloud)), 2.28);
     float thetaCloud = mix(thetaRect, thetaTunnel, lensActive);
 
     vec3 rdRect = normalize(cos(thetaRect) * uCamForward + sin(thetaRect) * (dir2d.x * uCamRight + dir2d.y * uCamUp));
@@ -699,7 +701,7 @@ void main() {
             float density = sampleCloudDensity(pos, t, cov, topAlt, cType, spread, true, h);
 
             if (density > 0.00025) {
-                float odSun = lightMarch(pos, sunDir, t);
+                float odSun = (density > 0.0032) ? lightMarch(pos, sunDir, t) : mix(0.28, 0.04, h);
                 vec3 sunCol = getSunTransmittance(pos, sunDir) * uSunIntensity;
 
                 vec3 luminance = computeCloudLighting(

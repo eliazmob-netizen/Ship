@@ -81,6 +81,11 @@ enum class ShipQuality(val titleRu: String) {
     HIGH("Высокое")
 }
 
+enum class WallpaperScrollMode(val titleRu: String) {
+    FIXED("Один экран"),
+    PANORAMA("Несколько столов")
+}
+
 data class WallpaperSettings(
     val appMode: AppMode = AppMode.AUTO,
     val sunsetStyle: SunsetStyle = SunsetStyle.AUTO,
@@ -109,6 +114,14 @@ data class WallpaperSettings(
     val manualHour: Float = 17.75f,
     val exposure: Float = 1.0f,
     val parallaxStrength: Float = 0.6f,
+    val sceneZoomScale: Float = 1.0f,
+    val sceneVerticalOffset: Float = 0.0f,
+    val scrollMode: WallpaperScrollMode = WallpaperScrollMode.PANORAMA,
+    val screenCount: Int = 3,
+    val homeScreenIndex: Int = 1,
+    val scrollSpanDeg: Float = 75f,
+    val scrollReverse: Boolean = false,
+    val detectedScreenCount: Int = 0,
     val cachedCloudCover: Float = -1f,
     val cachedWeatherTimeMs: Long = 0L,
     val cachedRecommendedSunset: SunsetStyle = SunsetStyle.AMBER_GOLD
@@ -144,6 +157,14 @@ class SettingsRepository(private val context: Context) {
         val MANUAL_HOUR = floatPreferencesKey("manual_hour")
         val EXPOSURE = floatPreferencesKey("exposure")
         val PARALLAX_STRENGTH = floatPreferencesKey("parallax_strength")
+        val SCENE_ZOOM_SCALE = floatPreferencesKey("scene_zoom_scale")
+        val SCENE_VERTICAL_OFFSET = floatPreferencesKey("scene_vertical_offset")
+        val SCROLL_MODE = stringPreferencesKey("scroll_mode")
+        val SCREEN_COUNT = intPreferencesKey("screen_count")
+        val HOME_SCREEN_INDEX = intPreferencesKey("home_screen_index")
+        val SCROLL_SPAN_DEG = floatPreferencesKey("scroll_span_deg")
+        val SCROLL_REVERSE = booleanPreferencesKey("scroll_reverse")
+        val DETECTED_SCREEN_COUNT = intPreferencesKey("detected_screen_count")
         val CACHED_CLOUD_COVER = floatPreferencesKey("cached_cloud_cover")
         val CACHED_WEATHER_MS = longPreferencesKey("cached_weather_ms")
         val CACHED_RECOMMENDED_SUNSET = stringPreferencesKey("cached_recommended_sunset")
@@ -177,6 +198,15 @@ class SettingsRepository(private val context: Context) {
         manualHour = prefs[Keys.MANUAL_HOUR] ?: 17.75f,
         exposure = prefs[Keys.EXPOSURE] ?: 1.0f,
         parallaxStrength = prefs[Keys.PARALLAX_STRENGTH] ?: 0.6f,
+        sceneZoomScale = (prefs[Keys.SCENE_ZOOM_SCALE] ?: 1.0f).coerceIn(0.50f, 1.50f),
+        sceneVerticalOffset = (prefs[Keys.SCENE_VERTICAL_OFFSET] ?: 0.0f).coerceIn(-1.0f, 1.0f),
+        scrollMode = prefs[Keys.SCROLL_MODE]?.let { runCatching { WallpaperScrollMode.valueOf(it) }.getOrNull() }
+            ?: WallpaperScrollMode.PANORAMA,
+        screenCount = (prefs[Keys.SCREEN_COUNT] ?: 3).coerceIn(2, 9),
+        homeScreenIndex = (prefs[Keys.HOME_SCREEN_INDEX] ?: 1).coerceIn(1, (prefs[Keys.SCREEN_COUNT] ?: 3).coerceIn(2, 9)),
+        scrollSpanDeg = (prefs[Keys.SCROLL_SPAN_DEG] ?: 75f).coerceIn(20f, 180f),
+        scrollReverse = prefs[Keys.SCROLL_REVERSE] ?: false,
+        detectedScreenCount = (prefs[Keys.DETECTED_SCREEN_COUNT] ?: 0).coerceIn(0, 12),
         cachedCloudCover = prefs[Keys.CACHED_CLOUD_COVER] ?: -1f,
         cachedWeatherTimeMs = prefs[Keys.CACHED_WEATHER_MS] ?: 0L,
         cachedRecommendedSunset = prefs[Keys.CACHED_RECOMMENDED_SUNSET]?.let {
@@ -186,10 +216,16 @@ class SettingsRepository(private val context: Context) {
 
     val settingsFlow: Flow<WallpaperSettings> = context.dataStore.data.map(::decode)
 
+    suspend fun setDetectedScreenCount(count: Int) {
+        context.dataStore.edit { it[Keys.DETECTED_SCREEN_COUNT] = count.coerceIn(1, 12) }
+    }
+
     suspend fun update(transform: (WallpaperSettings) -> WallpaperSettings) {
         context.dataStore.edit { prefs ->
             val current = decode(prefs)
             val next = transform(current)
+            val clampedScreens = next.screenCount.coerceIn(2, 9)
+            val clampedHome = next.homeScreenIndex.coerceIn(1, clampedScreens)
             prefs[Keys.APP_MODE] = next.appMode.name
             prefs[Keys.SUNSET_STYLE] = next.sunsetStyle.name
             prefs[Keys.CAMERA_MODE] = next.cameraMode.name
@@ -217,6 +253,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MANUAL_HOUR] = next.manualHour
             prefs[Keys.EXPOSURE] = next.exposure
             prefs[Keys.PARALLAX_STRENGTH] = next.parallaxStrength
+            prefs[Keys.SCENE_ZOOM_SCALE] = next.sceneZoomScale.coerceIn(0.50f, 1.50f)
+            prefs[Keys.SCENE_VERTICAL_OFFSET] = next.sceneVerticalOffset.coerceIn(-1.0f, 1.0f)
+            prefs[Keys.SCROLL_MODE] = next.scrollMode.name
+            prefs[Keys.SCREEN_COUNT] = clampedScreens
+            prefs[Keys.HOME_SCREEN_INDEX] = clampedHome
+            prefs[Keys.SCROLL_SPAN_DEG] = next.scrollSpanDeg.coerceIn(20f, 180f)
+            prefs[Keys.SCROLL_REVERSE] = next.scrollReverse
             prefs[Keys.CACHED_CLOUD_COVER] = next.cachedCloudCover
             prefs[Keys.CACHED_WEATHER_MS] = next.cachedWeatherTimeMs
             prefs[Keys.CACHED_RECOMMENDED_SUNSET] = next.cachedRecommendedSunset.name

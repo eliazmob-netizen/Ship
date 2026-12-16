@@ -1,16 +1,23 @@
 package com.aetheris.wallpaper.service
 
+import android.app.WallpaperManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.SurfaceHolder
+import android.view.ViewConfiguration
 import com.aetheris.wallpaper.data.SettingsRepository
+import com.aetheris.wallpaper.data.WallpaperScrollMode
 import com.aetheris.wallpaper.data.WallpaperSettings
 import com.aetheris.wallpaper.data.WeatherSyncWorker
 import com.aetheris.wallpaper.engine.AetherisGlRenderer
@@ -21,15 +28,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
 
 /**
- * Native OpenGL ES 3.0 Live Wallpaper Service (zero WebView overhead).
- * Strictly halts the render loop when hidden, yields GPU headroom during active launcher
- * home-screen swipes so app icons scroll at full 60/90/120Hz, and runs zero Binder IPC per frame.
+ * Native OpenGL ES 3.0 Live Wallpaper Service.
+ * - Yields GPU & CPU priority (THREAD_PRIORITY_LESS_FAVORABLE + swipe pacing) so 120Hz launchers
+ *   such as Honor MagicOS / One UI scroll desktop icons with zero stutter.
+ * - Hybrid multi-desktop panorama supporting native launcher xOffset AND virtual swipe paging
+ *   when launchers (e.g. MagicOS) suppress or cancel offset notifications.
  */
 class AetherisWallpaperService : WallpaperService() {
 
@@ -49,24 +61,131 @@ class AetherisWallpaperService : WallpaperService() {
 
         private var renderThread: RenderThread? = null
         private val mainHandler = Handler(Looper.getMainLooper())
+        private val touchSlop: Float by lazy {
+            ViewConfiguration.get(applicationContext).scaledTouchSlop.toFloat().coerceAtLeast(16f)
+        }
 
         @Volatile
         private var visible = false
 
         @Volatile
-        private var launcherParallax = 0.5f
+        private var lockOnlyEngine = false
 
         @Volatile
         private var lastSwipeNs = 0L
 
+        @Volatile
+        private var cachedNormalIntervalNs = 1_000_000_000L / 40L
+
+        @Volatile
+        private var cachedSwipeIntervalNs = 1_000_000_000L / 20L
+
         private var lastRenderNs = 0L
+
+        // Multi-desktop panorama state (native launcher offsets + virtual MagicOS fallback)
+        private val panLock = Any()
+        private var nativeOffset = 0.5f
+        private var lastNativeOffset: Float? = null
+        private var nativeMoveCount = 0
+        private var hasNativeLauncherScroll = false
+        private var lastNativeMoveMs = 0L
+        private var detectedScreenCount = 0
+
+        private var virtualPage = 0
+        private var targetVirtualOffset = 0.0
+        private var animatedVirtualOffset = 0.0
+        private var lastPanStepMs = 0L
+
+        // Touch tracking for Honor MagicOS / One UI swipe detection
+        private var touchStartX = 0f
+        private var touchStartY = 0f
+        private var touchBestDx = 0f
+        private var touchBestDy = 0f
+        private var swipeConsumed = false
+        private var isLiveDragging = false
+        private var dragStartOffset = 0.0
+
+        private var prevScrollMode: WallpaperScrollMode? = null
+        private var prevScreenCount: Int = -1
+        private var prevHomeIndex: Int = -1
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
+            lockOnlyEngine = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                resolveIsLockOnly(wallpaperFlags)
+            } else {
+                false
+            }
             setOffsetNotificationsEnabled(true)
+            setTouchEventsEnabled(!lockOnlyEngine)
+
             serviceScope.launch {
                 repo.settingsFlow.collectLatest { updated ->
                     settingsRef.set(updated)
+                    syncPagingConfig(updated)
+                }
+            }
+        }
+
+        private fun resolveIsLockOnly(flags: Int): Boolean {
+            return (flags and WallpaperManager.FLAG_LOCK) != 0 &&
+                (flags and WallpaperManager.FLAG_SYSTEM) == 0
+        }
+
+        override fun onWallpaperFlagsChanged(which: Int) {
+            super.onWallpaperFlagsChanged(which)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val nextLockOnly = resolveIsLockOnly(which)
+                if (nextLockOnly != lockOnlyEngine) {
+                    lockOnlyEngine = nextLockOnly
+                    setTouchEventsEnabled(!lockOnlyEngine)
+                }
+            }
+        }
+
+        private fun syncPagingConfig(s: WallpaperSettings) {
+            synchronized(panLock) {
+                val pages = s.screenCount.coerceIn(2, 9)
+                val home = s.homeScreenIndex.coerceIn(1, pages)
+                if (prevScrollMode != s.scrollMode || prevScreenCount != pages || prevHomeIndex != home) {
+                    prevScrollMode = s.scrollMode
+                    prevScreenCount = pages
+                    prevHomeIndex = home
+                    hasNativeLauncherScroll = false
+                    lastNativeOffset = null
+                    nativeMoveCount = 0
+                    virtualPage = (home - 1).coerceIn(0, pages - 1)
+                    val homeFrac = virtualPage.toDouble() / (pages - 1).toDouble()
+                    targetVirtualOffset = homeFrac
+                    animatedVirtualOffset = homeFrac
+                } else {
+                    virtualPage = virtualPage.coerceIn(0, pages - 1)
+                    targetVirtualOffset = virtualPage.toDouble() / (pages - 1).toDouble()
+                }
+            }
+        }
+
+        private fun currentTargetOffset(): Float {
+            val s = settingsRef.get()
+            if (lockOnlyEngine || s.scrollMode != WallpaperScrollMode.PANORAMA) {
+                return 0.5f
+            }
+            synchronized(panLock) {
+                val now = SystemClock.uptimeMillis()
+                if (!hasNativeLauncherScroll) {
+                    val dt = if (lastPanStepMs == 0L) 16L else (now - lastPanStepMs).coerceIn(1L, 64L)
+                    lastPanStepMs = now
+                    val alpha = (1.0 - exp(-dt / 85.0)).coerceIn(0.05, 0.45)
+                    val diff = targetVirtualOffset - animatedVirtualOffset
+                    animatedVirtualOffset = if (abs(diff) > 0.0005) {
+                        animatedVirtualOffset + diff * alpha
+                    } else {
+                        targetVirtualOffset
+                    }
+                    return animatedVirtualOffset.toFloat().coerceIn(0f, 1f)
+                } else {
+                    lastPanStepMs = 0L
+                    return nativeOffset.coerceIn(0f, 1f)
                 }
             }
         }
@@ -103,25 +222,140 @@ class AetherisWallpaperService : WallpaperService() {
             xPixelOffset: Int,
             yPixelOffset: Int
         ) {
-            val next = xOffset.coerceIn(0f, 1f)
-            if (abs(next - launcherParallax) > 0.0008f) {
-                lastSwipeNs = System.nanoTime()
+            if (!xOffset.isFinite()) return
+            val clamped = xOffset.coerceIn(0f, 1f)
+
+            synchronized(panLock) {
+                nativeOffset = clamped
+                if (!isPreview && !lockOnlyEngine) {
+                    val hasStepSupport = xOffsetStep.isFinite() && xOffsetStep > 0.001f
+                    if (!hasStepSupport) {
+                        hasNativeLauncherScroll = false
+                        lastNativeOffset = null
+                        nativeMoveCount = 0
+                    } else {
+                        val prevNative = lastNativeOffset
+                        lastNativeOffset = clamped
+                        if (prevNative != null) {
+                            val delta = abs(clamped - prevNative)
+                            if (delta > 0.002f) {
+                                lastNativeMoveMs = SystemClock.uptimeMillis()
+                                lastSwipeNs = System.nanoTime()
+                                if (delta < 0.45f || nativeMoveCount >= 1) {
+                                    hasNativeLauncherScroll = true
+                                }
+                                nativeMoveCount++
+                            }
+                        }
+                    }
+
+                    val pages = if (xOffsetStep.isFinite()) {
+                        when {
+                            xOffsetStep > 0.001f && xOffsetStep < 0.99f ->
+                                ((1.0f / xOffsetStep).roundToInt() + 1).coerceIn(2, 12)
+                            xOffsetStep >= 0.99f -> 2
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
+                    if (pages != null && pages != detectedScreenCount) {
+                        detectedScreenCount = pages
+                        serviceScope.launch {
+                            repo.setDetectedScreenCount(pages)
+                        }
+                    }
+                }
             }
-            launcherParallax = next
+        }
+
+        override fun onTouchEvent(event: MotionEvent) {
+            super.onTouchEvent(event)
+            if (lockOnlyEngine) return
+
+            // Immediately yield GPU bandwidth during any active touch/scroll on the launcher (Honor MagicOS fix)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN,
+                MotionEvent.ACTION_MOVE -> {
+                    lastSwipeNs = System.nanoTime()
+                }
+            }
+
+            val s = settingsRef.get()
+            if (s.scrollMode != WallpaperScrollMode.PANORAMA) return
+
+            synchronized(panLock) {
+                val nativeRecentlyActive = hasNativeLauncherScroll &&
+                    (SystemClock.uptimeMillis() - lastNativeMoveMs) < 1500L
+                if (nativeRecentlyActive) return
+
+                val pages = s.screenCount.coerceIn(2, 9)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        touchStartX = event.x
+                        touchStartY = event.y
+                        touchBestDx = 0f
+                        touchBestDy = 0f
+                        swipeConsumed = false
+                        isLiveDragging = false
+                        dragStartOffset = animatedVirtualOffset
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.x - touchStartX
+                        val dy = event.y - touchStartY
+                        if (abs(dx) > abs(touchBestDx)) touchBestDx = dx
+                        if (abs(dy) > abs(touchBestDy)) touchBestDy = dy
+
+                        if (!swipeConsumed && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                            isLiveDragging = true
+                            val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(360).toFloat()
+                            val pageDelta = (-dx / (screenW * 0.85f)).toDouble()
+                            val stepPerPage = 1.0 / (pages - 1).toDouble()
+                            targetVirtualOffset = (dragStartOffset + pageDelta * stepPerPage).coerceIn(0.0, 1.0)
+                            lastSwipeNs = System.nanoTime()
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        lastSwipeNs = System.nanoTime()
+                        if (!swipeConsumed) {
+                            val dx = event.x - touchStartX
+                            val dy = event.y - touchStartY
+                            val effDx = if (abs(dx) >= abs(touchBestDx)) dx else touchBestDx
+                            val effDy = if (abs(dy) >= abs(touchBestDy)) dy else touchBestDy
+                            // Launchers like MagicOS / One UI often intercept horizontal drags and send
+                            // ACTION_CANCEL after ~8-14px; catch that gesture for fallback page panning.
+                            val endThreshold = if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                maxOf(touchSlop * 0.35f, 8f)
+                            } else {
+                                maxOf(touchSlop * 0.65f, 14f)
+                            }
+                            if (abs(effDx) >= endThreshold && abs(effDx) > abs(effDy) * 1.1f) {
+                                swipeConsumed = true
+                                hasNativeLauncherScroll = false
+                                val deltaPage = if (effDx < 0f) 1 else -1
+                                virtualPage = (virtualPage + deltaPage).coerceIn(0, pages - 1)
+                                targetVirtualOffset = virtualPage.toDouble() / (pages - 1).toDouble()
+                            } else if (isLiveDragging) {
+                                targetVirtualOffset = virtualPage.toDouble() / (pages - 1).toDouble()
+                            }
+                        }
+                        isLiveDragging = false
+                    }
+                }
+            }
         }
 
         override fun doFrame(frameTimeNanos: Long) {
             if (!visible) return
             val thread = renderThread ?: return
-            val settings = settingsRef.get()
-            val isLauncherSwiping = (frameTimeNanos - lastSwipeNs) < 420_000_000L
-            val minIntervalNs = thread.getFrameIntervalNs(settings, isLauncherSwiping)
+            // Keep UI thread completely lock-free & free of Binder calls
+            val isLauncherSwiping = (frameTimeNanos - lastSwipeNs) < 620_000_000L
+            val minIntervalNs = if (isLauncherSwiping) cachedSwipeIntervalNs else cachedNormalIntervalNs
 
-            // 2.5ms tolerance aligns cleanly to display VSync divisors without double-drop cadence jitter
             if (lastRenderNs == 0L || (frameTimeNanos - lastRenderNs) >= (minIntervalNs - 2_500_000L).coerceAtLeast(0L)) {
                 val dt = if (lastRenderNs == 0L) 0.016f else ((frameTimeNanos - lastRenderNs) / 1e9f)
                 lastRenderNs = frameTimeNanos
-                thread.requestDraw(dt, settings, launcherParallax)
+                thread.requestDraw(dt, isLauncherSwiping)
             }
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -149,54 +383,49 @@ class AetherisWallpaperService : WallpaperService() {
         }
 
         private inner class RenderThread(private val holder: SurfaceHolder) : Thread("Aetheris-GL") {
-            private val lock = ReentrantLock()
-            private val wakeCondition = lock.newCondition()
-            private var running = true
-            private var drawPending = false
-            private var pendingDt = 0.016f
-            private var pendingSettings = WallpaperSettings()
-            private var pendingParallax = 0.5f
+            private val drawPending = AtomicBoolean(false)
+            private val running = AtomicBoolean(true)
 
-            private var pendingResizeW = -1
-            private var pendingResizeH = -1
+            @Volatile
+            private var pendingDt = 0.016f
+
+            @Volatile
+            private var pendingSwiping = false
+
+            private val pendingResizeW = AtomicInteger(-1)
+            private val pendingResizeH = AtomicInteger(-1)
 
             private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
             private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
             private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
             private val renderer = AetherisGlRenderer(applicationContext, governor)
 
-            fun getFrameIntervalNs(s: WallpaperSettings, isLauncherSwiping: Boolean): Long =
-                renderer.getTargetFrameIntervalNs(s, isLauncherSwiping)
-
             fun resize(w: Int, h: Int, s: WallpaperSettings) {
-                lock.withLock {
-                    pendingResizeW = w
-                    pendingResizeH = h
-                    pendingSettings = s
-                    drawPending = true
-                    wakeCondition.signalAll()
-                }
+                pendingResizeW.set(w)
+                pendingResizeH.set(h)
+                drawPending.set(true)
+                cachedNormalIntervalNs = renderer.getTargetFrameIntervalNs(s, isLauncherSwiping = false)
+                cachedSwipeIntervalNs = renderer.getTargetFrameIntervalNs(s, isLauncherSwiping = true)
+                LockSupport.unpark(this)
             }
 
-            fun requestDraw(dt: Float, s: WallpaperSettings, parallax: Float) {
-                lock.withLock {
-                    pendingDt = dt
-                    pendingSettings = s
-                    pendingParallax = parallax
-                    drawPending = true
-                    wakeCondition.signalAll()
-                }
+            fun requestDraw(dt: Float, isSwiping: Boolean) {
+                pendingDt = dt
+                pendingSwiping = isSwiping
+                drawPending.set(true)
+                LockSupport.unpark(this)
             }
 
             fun shutdown() {
-                lock.withLock {
-                    running = false
-                    wakeCondition.signalAll()
-                }
+                running.set(false)
+                LockSupport.unpark(this)
                 runCatching { join(1200) }
             }
 
             override fun run() {
+                runCatching {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_LESS_FAVORABLE)
+                }
                 if (!initEgl()) {
                     releaseEgl()
                     return
@@ -204,38 +433,33 @@ class AetherisWallpaperService : WallpaperService() {
                 try {
                     renderer.onSurfaceCreated()
 
-                    while (true) {
-                        var dt = 0.016f
-                        var s = WallpaperSettings()
-                        var p = 0.5f
-                        var rw = -1
-                        var rh = -1
-                        var shouldStop = false
-
-                        lock.withLock {
-                            while (running && !drawPending && pendingResizeW <= 0) {
-                                wakeCondition.await()
-                            }
-                            if (!running) {
-                                shouldStop = true
-                            } else {
-                                dt = pendingDt
-                                s = pendingSettings
-                                p = pendingParallax
-                                rw = pendingResizeW
-                                rh = pendingResizeH
-                                pendingResizeW = -1
-                                pendingResizeH = -1
-                                drawPending = false
-                            }
+                    while (running.get()) {
+                        while (running.get() && !drawPending.getAndSet(false) && pendingResizeW.get() <= 0) {
+                            LockSupport.park(this)
                         }
+                        if (!running.get()) break
 
-                        if (shouldStop) break
+                        val dt = pendingDt
+                        val swiping = pendingSwiping
+                        val rw = pendingResizeW.getAndSet(-1)
+                        val rh = pendingResizeH.getAndSet(-1)
+
+                        val s = settingsRef.get()
+                        cachedNormalIntervalNs = renderer.getTargetFrameIntervalNs(s, isLauncherSwiping = false)
+                        cachedSwipeIntervalNs = renderer.getTargetFrameIntervalNs(s, isLauncherSwiping = true)
 
                         if (rw > 0 && rh > 0) {
                             renderer.onSurfaceChanged(rw, rh, s)
                         }
-                        renderer.renderFrame(dt, s, p)
+
+                        val offset = currentTargetOffset()
+                        renderer.renderFrame(
+                            dtSec = dt,
+                            settings = s,
+                            targetParallax = offset,
+                            isLauncherSwiping = swiping,
+                            disablePanorama = lockOnlyEngine
+                        )
                         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                     }
                 } finally {

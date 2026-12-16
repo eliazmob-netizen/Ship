@@ -516,33 +516,48 @@ object ShipMeshBuilder {
                     val p00 = r0[k]; val p01 = r0[k + 1]
                     val p10 = r1[k]; val p11 = r1[k + 1]
                     if (side > 0f) {
+                        hull.addTri(p00.first, p01.first, p11.first, p00.second, p01.second, p11.second, u0 to p00.third, u0 to p01.third, u1 to p11.third)
+                        hull.addTri(p00.first, p11.first, p10.first, p00.second, p11.second, p10.second, u0 to p00.third, u1 to p11.third, u1 to p10.third)
+                    } else {
                         hull.addTri(p00.first, p10.first, p11.first, p00.second, p10.second, p11.second, u0 to p00.third, u1 to p10.third, u1 to p11.third)
                         hull.addTri(p00.first, p11.first, p01.first, p00.second, p11.second, p01.second, u0 to p00.third, u1 to p11.third, u0 to p01.third)
-                    } else {
-                        hull.addTri(p00.first, p11.first, p10.first, p00.second, p11.second, p10.second, u0 to p00.third, u1 to p11.third, u1 to p10.third)
-                        hull.addTri(p00.first, p01.first, p11.first, p00.second, p01.second, p11.second, u0 to p00.third, u0 to p01.third, u1 to p11.third)
                     }
+                }
+                // Solid inner bulwark lining (deckY..railY) so looking across the deck shows thick oak bulwarks
+                val b00 = r0[profileT.size - 2]; val b01 = r0[profileT.size - 1]
+                val b10 = r1[profileT.size - 2]; val b11 = r1[profileT.size - 1]
+                val inset = -side * 0.28f
+                val ib00 = Vec3(b00.first.x + inset, b00.first.y, b00.first.z)
+                val ib01 = Vec3(b01.first.x + inset, b01.first.y, b01.first.z)
+                val ib10 = Vec3(b10.first.x + inset, b10.first.y, b10.first.z)
+                val ib11 = Vec3(b11.first.x + inset, b11.first.y, b11.first.z)
+                if (side > 0f) {
+                    hull.addTri(ib00, ib10, ib11, palette.rail, palette.rail, palette.rail, u0 to 0.2f, u1 to 0.2f, u1 to 0.6f)
+                    hull.addTri(ib00, ib11, ib01, palette.rail, palette.rail, palette.rail, u0 to 0.2f, u1 to 0.6f, u0 to 0.6f)
+                } else {
+                    hull.addTri(ib00, ib11, ib10, palette.rail, palette.rail, palette.rail, u0 to 0.2f, u1 to 0.6f, u1 to 0.2f)
+                    hull.addTri(ib00, ib01, ib11, palette.rail, palette.rail, palette.rail, u0 to 0.2f, u0 to 0.6f, u1 to 0.6f)
                 }
             }
         }
 
-        // Stern transom cap
+        // Stern transom cap (outward -Z normal)
         val transomL = evalRing(stations[0], -1f)
         val transomR = evalRing(stations[0], 1f)
         for (k in 0 until profileT.size - 1) {
             hull.addTri(
-                transomL[k].first, transomR[k].first, transomR[k + 1].first,
+                transomL[k].first, transomR[k + 1].first, transomR[k].first,
                 palette.lowerOak, palette.lowerOak, palette.lowerOak,
-                0f to k * 0.3f, 1f to k * 0.3f, 1f to (k + 1) * 0.3f
+                0f to k * 0.3f, 1f to (k + 1) * 0.3f, 1f to k * 0.3f
             )
             hull.addTri(
-                transomL[k].first, transomR[k + 1].first, transomL[k + 1].first,
+                transomL[k].first, transomL[k + 1].first, transomR[k + 1].first,
                 palette.lowerOak, palette.lowerOak, palette.lowerOak,
-                0f to k * 0.3f, 1f to (k + 1) * 0.3f, 0f to (k + 1) * 0.3f
+                0f to k * 0.3f, 0f to (k + 1) * 0.3f, 1f to (k + 1) * 0.3f
             )
         }
 
-        // Planked teak deck
+        // Planked teak deck (outward +Y normal facing upward)
         val deckCol = lerpVec3(Vec3(1f, 1f, 1f), palette.deck, 0.25f)
         for (s in 0 until stations.size - 1) {
             val a = stations[s]; val b = stations[s + 1]
@@ -550,8 +565,8 @@ object ShipMeshBuilder {
             val pR0 = Vec3(a.halfBeam * 0.96f, a.deckY, a.z)
             val pL1 = Vec3(-b.halfBeam * 0.96f, b.deckY, b.z)
             val pR1 = Vec3(b.halfBeam * 0.96f, b.deckY, b.z)
-            deck.addTri(pL0, pR0, pR1, deckCol, deckCol, deckCol, 0f to s * 0.24f, 1f to s * 0.24f, 1f to (s + 1) * 0.24f)
-            deck.addTri(pL0, pR1, pL1, deckCol, deckCol, deckCol, 0f to s * 0.24f, 1f to (s + 1) * 0.24f, 0f to (s + 1) * 0.24f)
+            deck.addTri(pL0, pR1, pR0, deckCol, deckCol, deckCol, 0f to s * 0.24f, 1f to (s + 1) * 0.24f, 1f to s * 0.24f)
+            deck.addTri(pL0, pL1, pR1, deckCol, deckCol, deckCol, 0f to s * 0.24f, 0f to (s + 1) * 0.24f, 1f to (s + 1) * 0.24f)
         }
     }
 
@@ -934,8 +949,8 @@ object ShipMeshBuilder {
                 for (ix in 0 until lonSeg) {
                     val i0 = base + iy * row + ix
                     // Outward CCW winding when facing outside (for GL_CULL_FACE back-face culling)
-                    idxList.add(i0); idxList.add(i0 + row); idxList.add(i0 + row + 1)
-                    idxList.add(i0); idxList.add(i0 + row + 1); idxList.add(i0 + 1)
+                    idxList.add(i0); idxList.add(i0 + row + 1); idxList.add(i0 + row)
+                    idxList.add(i0); idxList.add(i0 + 1); idxList.add(i0 + row + 1)
                 }
             }
         }

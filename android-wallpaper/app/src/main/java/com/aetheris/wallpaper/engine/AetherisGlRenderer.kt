@@ -6,11 +6,13 @@ import com.aetheris.wallpaper.data.AppMode
 import com.aetheris.wallpaper.data.FlightDirection
 import com.aetheris.wallpaper.data.ShipPreset
 import com.aetheris.wallpaper.data.ShipQuality
+import com.aetheris.wallpaper.data.WallpaperScrollMode
 import com.aetheris.wallpaper.data.WallpaperSettings
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
@@ -265,7 +267,13 @@ class AetherisGlRenderer(
         }
     }
 
-    fun renderFrame(dtSec: Float, settings: WallpaperSettings, targetParallax: Float) {
+    fun renderFrame(
+        dtSec: Float,
+        settings: WallpaperSettings,
+        targetParallax: Float,
+        isLauncherSwiping: Boolean = false,
+        disablePanorama: Boolean = false
+    ) {
         if (!initialized) return
         val workStartNs = System.nanoTime()
 
@@ -286,9 +294,12 @@ class AetherisGlRenderer(
         }
 
         val aspect = screenW.toFloat() / screenH.toFloat()
-        // Hor+ adaptive vertical FOV on narrow portrait phone screens so ship + cloud carpet breathe naturally
-        val fovDeg = if (aspect < 1f) (54f + (1f - aspect) * 24f).coerceIn(54f, 67f) else 54f
-        val tanHalfFov = tan(Math.toRadians((fovDeg * 0.5f).toDouble())).toFloat()
+        // Hor+ adaptive vertical FOV + unified sceneZoomScale (zooms out BOTH clouds & ship together)
+        val baseFovDeg = if (aspect < 1f) (54f + (1f - aspect) * 24f).coerceIn(54f, 67f) else 54f
+        val baseTanHalf = tan(Math.toRadians((baseFovDeg * 0.5f).toDouble())).toFloat()
+        val zoom = settings.sceneZoomScale.coerceIn(0.50f, 1.50f)
+        val tanHalfFov = (baseTanHalf / zoom).coerceIn(0.32f, 1.25f)
+        val fovDeg = Math.toDegrees(2.0 * atan(tanHalfFov.toDouble())).toFloat()
 
         // 1. Compute daily sunset config & active palette
         val dailySunset = SolarCalculator.getDailySunsetConfig()
@@ -340,10 +351,11 @@ class AetherisGlRenderer(
         )
         val skyTopAmb = SolarCalculator.computeApproxZenithAmbient(solar, activePalette)
 
-        // 3. Camera Heading, Pitch, Altitude & True Web Flight Speed
+        // 3. Camera Heading, Vertical Frame Shift, Altitude & True Web Flight Speed
         val targetAzDeg = resolveTargetAzimuthDeg(settings, solar)
         val desiredYawRad = Math.toRadians(targetAzDeg.toDouble()).toFloat()
-        val desiredPitchRad = Math.toRadians(settings.cameraPitchDeg.toDouble()).toFloat()
+        val verticalPitchShiftDeg = -settings.sceneVerticalOffset.coerceIn(-1f, 1f) * 14.0f
+        val desiredPitchRad = Math.toRadians((settings.cameraPitchDeg + verticalPitchShiftDeg).coerceIn(-42f, 32f).toDouble()).toFloat()
         val desiredAlt = settings.cameraMode.targetAltitude
 
         if (!camStateInitialized) {
@@ -354,7 +366,7 @@ class AetherisGlRenderer(
         } else {
             val yawDelta = atan2(sin(desiredYawRad - camYawRad), cos(desiredYawRad - camYawRad))
             camYawRad += yawDelta * (1f - exp(-4.5f * dt))
-            camPitchRad = damp(camPitchRad, desiredPitchRad, 4.8f, dt)
+            camPitchRad = damp(camPitchRad, desiredPitchRad, 6.0f, dt)
             camPosY = damp(camPosY, desiredAlt, 2.4f, dt)
         }
 
@@ -366,8 +378,17 @@ class AetherisGlRenderer(
         camPosX += flightFwdFlat.x * baseSpeed * dt
         camPosZ += flightFwdFlat.z * baseSpeed * dt
 
-        smoothParallax += (targetParallax - smoothParallax) * (1f - exp(-8f * dt))
-        val parallaxYaw = (smoothParallax - 0.5f) * settings.parallaxStrength * 0.34f
+        smoothParallax += (targetParallax - smoothParallax) * (1f - exp(-10f * dt))
+        val parallaxYaw = if (!disablePanorama && settings.scrollMode == WallpaperScrollMode.PANORAMA) {
+            val pages = settings.screenCount.coerceIn(2, 9)
+            val clampedHome = settings.homeScreenIndex.coerceIn(1, pages)
+            val homeFrac = (clampedHome - 1).toFloat() / (pages - 1).toFloat()
+            val signedSpanDeg = if (settings.scrollReverse) -settings.scrollSpanDeg else settings.scrollSpanDeg
+            val spanRad = Math.toRadians(signedSpanDeg.toDouble()).toFloat()
+            (smoothParallax - homeFrac) * spanRad
+        } else {
+            0f
+        }
         val lookYawRad = camYawRad + parallaxYaw
 
         val camForward = Vec3(
@@ -424,7 +445,8 @@ class AetherisGlRenderer(
         GLES30.glUniform1f(uCloudTime, simTime)
         GLES30.glUniform1f(uCloudCoverage, effectiveCoverage)
         GLES30.glUniform1f(uCloudDensity, settings.cloudDensity)
-        GLES30.glUniform1i(uCloudMaxSteps, profile.raymarchSteps)
+        val activeSteps = if (isLauncherSwiping) profile.swipeRaymarchSteps else profile.raymarchSteps
+        GLES30.glUniform1i(uCloudMaxSteps, activeSteps)
         GLES30.glUniform3f(uCloudSkyTopAmb, skyTopAmb.x, skyTopAmb.y, skyTopAmb.z)
 
         GLES30.glUniform3f(uCloudSunsetPrimary, activePalette.primary.x, activePalette.primary.y, activePalette.primary.z)
@@ -449,7 +471,10 @@ class AetherisGlRenderer(
 
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthFunc(GLES30.GL_LESS)
         GLES30.glDepthMask(true)
+        GLES30.glFrontFace(GLES30.GL_CCW)
+        GLES30.glDisable(GLES30.GL_BLEND)
 
         val model = if (settings.shipEnabled) shipModel else null
         if (model != null) {
@@ -495,9 +520,10 @@ class AetherisGlRenderer(
             val lateralNorm = routeOffset + gentleSway * (1f - 0.55f * abs(routeOffset))
 
             // Keep ship centered in the flight corridor ahead, sailing cleanly into the sun/moon
-            val baseDist = if (aspect < 1f) 248f + (1f - aspect) * 34f else 248f
+            val zoomDistFactor = 1f / (0.78f + 0.22f * zoom)
+            val baseDist = (if (aspect < 1f) 248f + (1f - aspect) * 34f else 248f) * zoomDistFactor
             val surgeWave = sin(shipTime * 0.16f)
-            val shipDist = (baseDist + surgeWave * 64f * settings.shipSurgeAmp).coerceIn(155f, 360f)
+            val shipDist = (baseDist + surgeWave * 64f * settings.shipSurgeAmp).coerceIn(155f, 440f)
 
             val maxLateral = if (aspect < 1f) 24f else 68f
             val lateral = lateralNorm * maxLateral * sway.coerceAtMost(1.5f)
@@ -547,7 +573,7 @@ class AetherisGlRenderer(
             GLES30.glUniform1i(uShipLanternCount, profile.lanternCount)
 
             for (sub in model.subMeshes) {
-                if (sub.partKind > 0 || sub.isLines) {
+                if (sub.partKind > 0 || sub.isLines || settings.shipPreset == ShipPreset.CUSTOM) {
                     GLES30.glDisable(GLES30.GL_CULL_FACE)
                 } else {
                     GLES30.glEnable(GLES30.GL_CULL_FACE)
@@ -672,8 +698,16 @@ class AetherisGlRenderer(
         }
         cloudW = cw
         cloudH = ch
-        sceneW = (screenW * profile.shipScale).toInt().coerceAtLeast(360)
-        sceneH = (screenH * profile.shipScale).toInt().coerceAtLeast(360)
+        var sw = (screenW * profile.shipScale).toInt().coerceAtLeast(360)
+        var sh = (screenH * profile.shipScale).toInt().coerceAtLeast(360)
+        val scenePx = sw.toLong() * sh.toLong()
+        if (scenePx > profile.maxScenePixels) {
+            val sAdj = sqrt(profile.maxScenePixels.toDouble() / scenePx.toDouble()).toFloat()
+            sw = (sw * sAdj).toInt().coerceAtLeast(360)
+            sh = (sh * sAdj).toInt().coerceAtLeast(360)
+        }
+        sceneW = sw
+        sceneH = sh
 
         val raw = createColorFbo(cloudW, cloudH, withDepth = false)
         cloudRawFbo = raw.first; cloudRawTex = raw.second
