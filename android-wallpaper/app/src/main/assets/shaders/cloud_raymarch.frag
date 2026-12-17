@@ -679,11 +679,12 @@ void main() {
         vec3 dummyTrans;
         skyHorizAmb = computeSkyOnly(ro, normalize(vec3(rdCloud.x, 0.12, rdCloud.z)), sunDir, uSunIntensity, dummyTrans);
         horizAmbComputed = true;
-        float stepScale = 64.0 / max(float(uMaxSteps), 24.0);
-        float t = tStart + 36.0 * stepScale * blue;
-        int maxIter = clamp(uMaxSteps + 18, 28, 72);
+        float stepScale = 48.0 / clamp(float(uMaxSteps), 24.0, 64.0);
+        float initDt = clamp(32.0 * stepScale, 26.0, 64.0);
+        float t = tStart + initDt * blue;
+        int maxIter = clamp(uMaxSteps + 36, 48, 96);
 
-        for (int i = 0; i < 72; i++) {
+        for (int i = 0; i < 96; i++) {
             if (i >= maxIter || t >= tEnd || transmittance < 0.022) break;
 
             vec3 pos = ro + rdCloud * t;
@@ -691,17 +692,23 @@ void main() {
             float cov, topAlt, cType, spread;
             weatherEnvelope(pos.xz, cov, topAlt, cType, spread);
 
-            if (cov <= 0.004 || alt > topAlt + 50.0 || alt < CLOUD_BASE_ALT - 30.0) {
-                t += clamp((145.0 + (t - tStart) * 0.040) * stepScale, 120.0, 1250.0);
+            if (cov <= 0.004 || alt < CLOUD_BASE_ALT - 30.0) {
+                t += clamp((90.0 + (t - tStart) * 0.028) * stepScale, 75.0, 750.0);
+                continue;
+            }
+            if (alt > topAlt + 28.0) {
+                // Step by at most 0.72 * vertical clearance so rays neither waste iterations high above nor overshoot cloud tops
+                float approachStep = clamp((alt - topAlt) * 0.72, 32.0, 650.0);
+                t += approachStep;
                 continue;
             }
 
-            float curDt = min(clamp((44.0 + (t - tStart) * 0.0055) * stepScale, 40.0, 185.0), max(tEnd - t, 1.0));
+            float curDt = min(clamp((32.0 + (t - tStart) * 0.0045) * stepScale, 28.0, 145.0), max(tEnd - t, 1.0));
             float h;
             float density = sampleCloudDensity(pos, t, cov, topAlt, cType, spread, true, h);
 
             if (density > 0.00025) {
-                float odSun = (density > 0.0032) ? lightMarch(pos, sunDir, t) : mix(0.28, 0.04, h);
+                float odSun = lightMarch(pos, sunDir, t);
                 vec3 sunCol = getSunTransmittance(pos, sunDir) * uSunIntensity;
 
                 vec3 luminance = computeCloudLighting(
@@ -741,7 +748,10 @@ void main() {
 
     float beamSpan = (totalWeight > 0.0005) ? min(weightedDist / totalWeight, 42000.0) : ((hitEarthBg.x > 0.0) ? min(hitEarthBg.x, 42000.0) : 42000.0);
     vec3 sunbeams = computeSunbeamsFast(ro, rdRect, sunDir, beamSpan, cosThetaBg, blue);
-    float normCloudDepth = (firstCloudDist < 4999.0) ? clamp(firstCloudDist / 5000.0, 0.0, 0.98) : 1.0;
+    // Foreground clouds store [0..0.94], visible mid/far clouds (>3% opacity) store 0.98 for cloud-only smoothing, clear sky = 1.0
+    float normCloudDepth = (firstCloudDist < 4999.0)
+        ? clamp(firstCloudDist / 5000.0, 0.0, 0.94)
+        : ((totalWeight > 0.03) ? 0.98 : 1.0);
 
     if (totalWeight > 0.0005) {
         float effDist = weightedDist / totalWeight;

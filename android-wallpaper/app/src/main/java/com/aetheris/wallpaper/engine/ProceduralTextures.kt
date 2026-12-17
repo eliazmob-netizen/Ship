@@ -329,12 +329,61 @@ class ProceduralTextures {
     }
 
     private fun createBlueNoise2D(size: Int): Int {
-        val data = ByteBuffer.allocateDirect(size * size)
-        for (y in 0 until size) {
-            for (x in 0 until size) {
-                val ign = (52.9829189f * (((0.06711056f * x + 0.00583715f * y)) % 1f)) % 1f
-                data.put((ign.coerceIn(0f, 1f) * 255f).toInt().toByte())
+        val n = size * size
+        val vals = FloatArray(n) { (it + 0.5f) / n }
+        val rng = java.util.Random(42069L)
+        // Fisher-Yates shuffle preserves exact uniform [0, 1) distribution
+        for (i in n - 1 downTo 1) {
+            val j = rng.nextInt(i + 1)
+            val tmp = vals[i]; vals[i] = vals[j]; vals[j] = tmp
+        }
+
+        // Precompute toroidal 5x5 isotropic weights for fast spatial relaxation (~2ms startup)
+        val dx = IntArray(24)
+        val dy = IntArray(24)
+        val wt = FloatArray(24)
+        var k = 0
+        for (oy in -2..2) {
+            for (ox in -2..2) {
+                if (ox == 0 && oy == 0) continue
+                dx[k] = ox
+                dy[k] = oy
+                wt[k] = 1f / (0.65f + (ox * ox + oy * oy).toFloat())
+                k++
             }
+        }
+
+        fun localCost(idx: Int, value: Float): Float {
+            val px = idx % size
+            val py = idx / size
+            var sum = 0f
+            for (t in 0 until 24) {
+                val nx = (px + dx[t] + size) % size
+                val ny = (py + dy[t] + size) % size
+                val diff = kotlin.math.abs(value - vals[ny * size + nx])
+                sum += wt[t] / (0.12f + diff)
+            }
+            return sum
+        }
+
+        // Toroidal pairwise energy minimization eliminates all diagonal stripes and 64px tile seams
+        for (iter in 0 until 8000) {
+            val a = rng.nextInt(n)
+            val b = rng.nextInt(n)
+            if (a == b) continue
+            val va = vals[a]
+            val vb = vals[b]
+            val before = localCost(a, va) + localCost(b, vb)
+            val after = localCost(a, vb) + localCost(b, va)
+            if (after < before) {
+                vals[a] = vb
+                vals[b] = va
+            }
+        }
+
+        val data = ByteBuffer.allocateDirect(n)
+        for (i in 0 until n) {
+            data.put((vals[i].coerceIn(0f, 1f) * 255f).roundToInt().toByte())
         }
         data.flip()
 

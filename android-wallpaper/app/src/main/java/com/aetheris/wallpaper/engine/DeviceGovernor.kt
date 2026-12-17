@@ -116,12 +116,12 @@ class DeviceGovernor(private val context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTrimChangeMs < 3500L) return
 
-        // Keep GPU frame time safely under ~7.5ms so 120Hz launchers (MagicOS / One UI) never stall
-        if (emaFrameMs > 7.8f && dynamicLoadTrim < 2) {
+        // Keep GPU frame time safely under ~9.5ms so 120Hz launchers (MagicOS / One UI) stay smooth without prematurely degrading clouds
+        if (emaFrameMs > 9.5f && dynamicLoadTrim < 2) {
             dynamicLoadTrim++
             lastTrimChangeMs = now
             cachedProfile = null
-        } else if (emaFrameMs < 4.2f && dynamicLoadTrim > 0) {
+        } else if (emaFrameMs < 5.2f && dynamicLoadTrim > 0) {
             dynamicLoadTrim--
             lastTrimChangeMs = now
             cachedProfile = null
@@ -221,10 +221,10 @@ class DeviceGovernor(private val context: Context) {
                 effectiveQuality = ShipQuality.LOW,
                 targetFps = lowAutoFps,
                 swipeYieldFps = 15,
-                cloudScale = 0.25f,
-                maxCloudPixels = 90_000,
-                raymarchSteps = 22,
-                swipeRaymarchSteps = 16,
+                cloudScale = 0.32f,
+                maxCloudPixels = 140_000,
+                raymarchSteps = 28,
+                swipeRaymarchSteps = 20,
                 shipScale = 0.64f,
                 maxScenePixels = 550_000,
                 lanternCount = 0,
@@ -243,10 +243,10 @@ class DeviceGovernor(private val context: Context) {
                 effectiveQuality = ShipQuality.MEDIUM,
                 targetFps = medAutoFps,
                 swipeYieldFps = 20,
-                cloudScale = (0.30f * trimMult).coerceAtLeast(0.25f),
-                maxCloudPixels = (120_000 * trimMult).roundToInt(),
-                raymarchSteps = (26 * trimMult).roundToInt().coerceAtLeast(20),
-                swipeRaymarchSteps = 18,
+                cloudScale = (0.38f * trimMult).coerceAtLeast(0.32f),
+                maxCloudPixels = (200_000 * trimMult).roundToInt(),
+                raymarchSteps = (36 * trimMult).roundToInt().coerceAtLeast(28),
+                swipeRaymarchSteps = 24,
                 shipScale = 0.74f,
                 maxScenePixels = 850_000,
                 lanternCount = 1,
@@ -265,10 +265,10 @@ class DeviceGovernor(private val context: Context) {
                 effectiveQuality = ShipQuality.HIGH,
                 targetFps = if (requestedQuality == ShipQuality.HIGH) 60 else highAutoFps,
                 swipeYieldFps = 20,
-                cloudScale = (0.34f * trimMult).coerceAtLeast(0.28f),
-                maxCloudPixels = (155_000 * trimMult).roundToInt(),
-                raymarchSteps = (30 * trimMult).roundToInt().coerceAtLeast(24),
-                swipeRaymarchSteps = 20,
+                cloudScale = (0.44f * trimMult).coerceAtLeast(0.36f),
+                maxCloudPixels = (280_000 * trimMult).roundToInt(),
+                raymarchSteps = (46 * trimMult).roundToInt().coerceAtLeast(34),
+                swipeRaymarchSteps = 30,
                 shipScale = 0.80f,
                 maxScenePixels = 1_150_000,
                 lanternCount = 2,

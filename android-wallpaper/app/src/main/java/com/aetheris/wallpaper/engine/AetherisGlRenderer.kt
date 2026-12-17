@@ -50,6 +50,7 @@ class AetherisGlRenderer(
     private var uCloudSunsetBeam = -1; private var uCloudSunsetAerosol = -1
 
     private var uBlitTex = -1
+    private var uBlitTexelSize = -1
 
     private var uShipModel = -1; private var uShipViewProj = -1; private var uShipTime = -1
     private var uShipCloudDepthTex = -1; private var uShipResolution = -1; private var uShipCameraPos = -1
@@ -134,12 +135,36 @@ class AetherisGlRenderer(
             quadVert,
             """
             #version 300 es
-            precision mediump float;
+            precision highp float;
             in vec2 vUv;
             out vec4 fragColor;
             uniform sampler2D uTex;
+            uniform vec2 uTexelSize;
             void main() {
-                fragColor = vec4(texture(uTex, vUv).rgb, 1.0);
+                vec4 c = texture(uTex, vUv);
+                if (c.a >= 0.992) {
+                    fragColor = vec4(c.rgb, 1.0);
+                    return;
+                }
+                float cLum = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+                vec2 o1 = vec2(0.65, -0.35) * uTexelSize;
+                vec2 o2 = vec2(0.35, 0.65) * uTexelSize;
+                vec4 t0 = texture(uTex, vUv + o1);
+                vec4 t1 = texture(uTex, vUv - o1);
+                vec4 t2 = texture(uTex, vUv + o2);
+                vec4 t3 = texture(uTex, vUv - o2);
+
+                float w0 = step(t0.a, 0.992) * exp(-abs(dot(t0.rgb, vec3(0.299, 0.587, 0.114)) - cLum) * 4.5);
+                float w1 = step(t1.a, 0.992) * exp(-abs(dot(t1.rgb, vec3(0.299, 0.587, 0.114)) - cLum) * 4.5);
+                float w2 = step(t2.a, 0.992) * exp(-abs(dot(t2.rgb, vec3(0.299, 0.587, 0.114)) - cLum) * 4.5);
+                float w3 = step(t3.a, 0.992) * exp(-abs(dot(t3.rgb, vec3(0.299, 0.587, 0.114)) - cLum) * 4.5);
+
+                float wCenter = 1.25;
+                vec3 sum = c.rgb * wCenter + t0.rgb * w0 + t1.rgb * w1 + t2.rgb * w2 + t3.rgb * w3;
+                float wTotal = wCenter + w0 + w1 + w2 + w3;
+                float cloudEdgeBlend = smoothstep(0.992, 0.978, c.a);
+                vec3 smoothRgb = mix(c.rgb, sum / wTotal, cloudEdgeBlend);
+                fragColor = vec4(smoothRgb, 1.0);
             }
             """.trimIndent()
         )
@@ -182,6 +207,7 @@ class AetherisGlRenderer(
         uCloudSunsetAerosol = loc(cloudProg, "uSunsetAerosol")
 
         uBlitTex = loc(blitProg, "uTex")
+        uBlitTexelSize = loc(blitProg, "uTexelSize")
 
         uShipModel = loc(shipProg, "uModel")
         uShipViewProj = loc(shipProg, "uViewProj")
@@ -467,6 +493,7 @@ class AetherisGlRenderer(
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glUseProgram(blitProg)
         bindTex2D(uBlitTex, 0, cloudRawTex)
+        GLES30.glUniform2f(uBlitTexelSize, 1f / cloudW.toFloat(), 1f / cloudH.toFloat())
         drawFullscreenQuad()
 
         GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
